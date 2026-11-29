@@ -1396,6 +1396,14 @@
 
     function applyTheme(theme) {
         document.documentElement.setAttribute('data-theme', theme);
+        const compareTheme = document.getElementById('wc-theme');
+        if (compareTheme) {
+            const isDark = theme === 'dark';
+            const label = isDark ? '밝은 화면으로 전환' : '어두운 화면으로 전환';
+            compareTheme.title = label;
+            compareTheme.setAttribute('aria-label', label);
+            compareTheme.firstElementChild.textContent = isDark ? '☀' : '☾';
+        }
         if (DOM.appContainer.style.display === 'block' || DOM.appContainer.style.display === '') {
             const newChartColors = getChartColors();
             if (_appState.weeklyTempChartInstance) {
@@ -2309,6 +2317,667 @@
         }
     }
     
+    function formatWeatherCoordinates() {
+        return `${Math.abs(LAT)}°${LAT < 0 ? 'S' : 'N'}, ${Math.abs(LON)}°${LON < 0 ? 'W' : 'E'}`;
+    }
+
+    function initializeWeatherComparison() {
+        const root = document.getElementById("weatherCompare");
+        if (!root || LAT === null || LON === null) return;
+        const $ = id => document.getElementById("wc-" + id);
+        const INTERVAL = 15 * 60 * 1000;
+        const cachePrefix = "mothnote_weather_compare_v1:";
+        const cacheKey = cachePrefix + LAT + "," + LON;
+        root.hidden = false;
+        const hourlyFields = ["temperature_2m","apparent_temperature","relative_humidity_2m","precipitation","precipitation_probability","weather_code","wind_speed_10m","wind_gusts_10m","cloud_cover","is_day","snowfall"];
+        const dailyFields = ["temperature_2m_max","temperature_2m_min","apparent_temperature_max","apparent_temperature_min","weather_code","precipitation_sum","precipitation_probability_max","wind_speed_10m_max","wind_gusts_10m_max","sunrise","sunset","snowfall_sum","daylight_duration"];
+        const currentFields = ["temperature_2m","apparent_temperature","weather_code","is_day","relative_humidity_2m","wind_speed_10m"];
+        const primaryMetricCount = 6;
+        const metrics = [
+          {key:"temperature_2m", label:"기온", unit:"°C", kind:"temp", n:1},
+          {key:"apparent_temperature", label:"체감온도", unit:"°C", kind:"temp", n:1},
+          {key:"precipitation", label:"강수량", unit:"mm", kind:"bar", n:1},
+          {key:"precipitation_probability", label:"강수확률", unit:"%", kind:"percent", n:0},
+          {key:"relative_humidity_2m", label:"습도", unit:"%", kind:"percent", n:0},
+          {key:"wind_speed_10m", label:"풍속", unit:"m/s", kind:"wind", n:1},
+          {key:"wind_gusts_10m", label:"순간풍속", unit:"m/s", kind:"wind", n:1},
+          {key:"cloud_cover", label:"구름량", unit:"%", kind:"percent", n:0},
+          {key:"snowfall", label:"신적설량", unit:"cm", kind:"bar", n:1}
+        ];
+        const finite = Number.isFinite;
+        const pad = value => String(value).padStart(2,"0");
+        const rounded = (value,n=1) => Math.round((value + Math.sign(value) * Number.EPSILON) * 10 ** n) / 10 ** n || 0;
+        const number = (value,n=1) => finite(value) ? rounded(value,n).toFixed(n).replace("-","−") : "—";
+        function valueText(value,unit,n=1) {
+          return finite(value) ? number(value,n) + (unit === "m/s" || unit === "mm" || unit === "cm" ? " " : "") + unit : "—";
+        }
+        const gap = (recent,past,n=1) => finite(recent) && finite(past)
+          ? rounded(rounded(recent,n) - rounded(past,n),n) : null;
+        const signNumber = (value,n=1) => (value > 0 ? "+" : value < 0 ? "−" : "") + number(Math.abs(value),n);
+        const direction = value => !finite(value) || value === 0 ? "" : value > 0 ? "up" : "down";
+        const deltaUnit = unit => unit === "%" ? "%p" : unit;
+        function deltaText(value,unit,n=1) {
+          if (!finite(value)) return "—";
+          const u = deltaUnit(unit);
+          return signNumber(value,n) + (["mm","m/s","cm"].includes(u) ? " " : "") + u;
+        }
+        function deltaBadge(value,unit,n=1,thermal=false) {
+          const text = value === 0 ? "같음" : deltaText(value,unit,n);
+          return `<span class="change ${thermal ? direction(value) : ""}">${text}</span>`;
+        }
+
+        const longDayFormat = new Intl.DateTimeFormat("ko-KR", {
+          timeZone: "UTC", year: "numeric", month: "long", day: "numeric", weekday: "long"
+        });
+        const shortDay = date => `${Number(date.slice(5,7))}/${Number(date.slice(8,10))}`;
+        const weekday = date => ["일","월","화","수","목","금","토"][new Date(date + "T00:00:00Z").getUTCDay()];
+        const longDay = date => longDayFormat.format(new Date(date + "T00:00:00Z"));
+        const shortWithDay = date => `${shortDay(date)} (${weekday(date)})`;
+        function localMoment(ms, clock) {
+          const parts = Object.fromEntries(clock.formatToParts(ms).map(part => [part.type, part.value]));
+          return { date: `${parts.year}-${parts.month}-${parts.day}`, hour: Number(parts.hour), time: `${parts.hour}:${parts.minute}` };
+        }
+
+        function numberFor(field, value) {
+          if (!finite(value)) return null;
+          if (/^(relative_humidity|cloud_cover|precipitation_probability)/.test(field) && (value < 0 || value > 100)) return null;
+          if (/^(precipitation|snowfall|wind_|daylight_duration)/.test(field) && value < 0) return null;
+          if (field === "is_day" && value !== 0 && value !== 1) return null;
+          return value;
+        }
+
+        function aggregate(rows, field, operation) {
+          const values = rows.map(row => row[field]);
+          if (!values.length || !values.every(finite)) return null;
+          if (operation === "max") return Math.max(...values);
+          if (operation === "min") return Math.min(...values);
+          const total = values.reduce((sum, value) => sum + value, 0);
+          return operation === "mean" ? total / values.length : total;
+        }
+
+        function unpack(record, source) {
+          const { at, lat, lon, raw } = record;
+          if (lat !== LAT || lon !== LON || !finite(at) || at <= 0 || at > Date.now()
+              || !raw || raw.error || typeof raw.timezone !== "string" || !raw.timezone
+              || !Array.isArray(raw.hourly?.time) || !raw.hourly.time.length) {
+            throw Error("설정 위치의 시간별 자료를 확인할 수 없습니다.");
+          }
+          const clock = new Intl.DateTimeFormat("en-GB", {
+            timeZone: raw.timezone, year: "numeric", month: "2-digit", day: "2-digit",
+            hour: "2-digit", minute: "2-digit", hourCycle: "h23"
+          });
+          const date = localMoment(at, clock).date;
+          const daySeconds = 86400;
+          const midnightUTC = Date.parse(date + "T00:00:00Z") / 1000;
+          const previous = new Date((midnightUTC - daySeconds) * 1000).toISOString().slice(0,10);
+          const byStamp = new Map();
+          for (const [i, stamp] of raw.hourly.time.entries()) {
+            if (Number.isSafeInteger(stamp)) {
+              byStamp.set(stamp, Object.fromEntries(hourlyFields.map(field => [field, numberFor(field, raw.hourly[field]?.[i])])));
+            }
+          }
+          if (!byStamp.size) throw Error("시간별 시각 누락");
+          const missing = Object.fromEntries(hourlyFields.map(field => [field, null]));
+          const samples = new Map([[previous, []], [date, []]]);
+          const slotsByTime = new Map();
+          // Walk actual hours. Missing observations keep their place; DST can skip or repeat a local time.
+          const phase = ((byStamp.keys().next().value % 3600) + 3600) % 3600;
+          for (let stamp = midnightUTC - 2 * daySeconds + phase; stamp < midnightUTC + 2 * daySeconds; stamp += 3600) {
+            const wall = localMoment(stamp * 1000, clock);
+            const list = samples.get(wall.date);
+            if (!list) continue;
+            const occurrence = list.filter(sample => sample.time === wall.time).length + 1;
+            const key = wall.time + "/" + occurrence;
+            if (!slotsByTime.has(key)) slotsByTime.set(key, { key, time: wall.time, hour: wall.hour, occurrence });
+            list.push({ ...wall, key, stamp, row: byStamp.get(stamp) ?? missing, ending: byStamp.get(stamp + 3600) ?? missing });
+          }
+          const slots = [...slotsByTime.values()].sort((a,b) => a.time.localeCompare(b.time) || a.occurrence - b.occurrence);
+          slots.forEach((slot, index) => {
+            slot.index = index;
+            slot.label = slotsByTime.has(slot.time + "/2") ? `${slot.time} ${slot.occurrence === 1 ? "①" : "②"}` : slot.time;
+          });
+          const daily = raw.daily ?? {};
+          const dates = Array.isArray(daily.time) ? daily.time : [];
+          const offset = raw.utc_offset_seconds;
+          const dayKey = stamp => new Date((stamp + offset) * 1000).toISOString().slice(0,10);
+
+          function dayFor(day) {
+            const list = samples.get(day);
+            const rows = list.map(sample => sample.row);
+            if (!rows.some(row => finite(row.temperature_2m))) throw Error("해당 날짜 기온 자료 없음");
+            const endings = list.map(sample => sample.ending);
+            const bySlot = new Map(list.map(sample => [sample.key, sample.row]));
+            const hours = slots.map(slot => bySlot.get(slot.key) ?? missing);
+            // The provider's daily aggregates use the offset at request time. Rebuild from
+            // the actual local day when either midnight has a different offset.
+            const di = finite(offset) ? dates.findIndex(stamp => Number.isSafeInteger(stamp) && dayKey(stamp) === day) : -1;
+            const start = di >= 0 ? dates[di] : null;
+            const localStart = start === null ? null : localMoment(start * 1000, clock);
+            const localEnd = start === null ? null : localMoment((start + daySeconds) * 1000, clock);
+            const useDaily = localStart?.date === day && localStart.time === "00:00"
+              && localEnd?.date !== day && localEnd?.time === "00:00";
+            const summary = (name, field, op, entries = rows) =>
+              (useDaily ? numberFor(name, daily[name]?.[di]) : null) ?? aggregate(entries, field, op);
+            const st = {
+              high:summary("temperature_2m_max","temperature_2m","max"), low:summary("temperature_2m_min","temperature_2m","min"),
+              mean:aggregate(rows,"temperature_2m","mean"), feel:aggregate(rows,"apparent_temperature","mean"),
+              feelHigh:summary("apparent_temperature_max","apparent_temperature","max"),
+              feelLow:summary("apparent_temperature_min","apparent_temperature","min"),
+              rain:summary("precipitation_sum","precipitation","sum",endings),
+              prob:summary("precipitation_probability_max","precipitation_probability","max",endings),
+              wind:summary("wind_speed_10m_max","wind_speed_10m","max"),
+              gust:summary("wind_gusts_10m_max","wind_gusts_10m","max",endings),
+              humid:aggregate(rows,"relative_humidity_2m","mean"), cloud:aggregate(rows,"cloud_cover","mean"),
+              snow:summary("snowfall_sum","snowfall","sum",endings)
+            };
+            st.range = gap(st.high, st.low);
+            function sunEvent(field) {
+              const values = Array.isArray(daily[field]) ? daily[field] : [];
+              const stamp = values.find(value => Number.isSafeInteger(value) && value > 0 && localMoment(value * 1000, clock).date === day);
+              return stamp === undefined ? null : { stamp, time: localMoment(stamp * 1000, clock).time };
+            }
+            const rise = sunEvent("sunrise"), set = sunEvent("sunset");
+            const duration = numberFor("daylight_duration", daily.daylight_duration?.[di]);
+            const length = finite(duration) && duration <= daySeconds ? Math.round(duration / 60)
+              : rise && set && set.stamp >= rise.stamp ? Math.round((set.stamp - rise.stamp) / 60) : null;
+            const periods = [0,6,12,18].map(startHour => {
+              const group = list.filter(sample => sample.hour >= startHour && sample.hour < startHour + 6);
+              const groupRows = group.map(sample => sample.row);
+              return {
+                feel:aggregate(groupRows,"apparent_temperature","mean"),
+                wind:aggregate(groupRows,"wind_speed_10m","max"),
+                rain:aggregate(group.map(sample => sample.ending),"precipitation","sum")
+              };
+            });
+            return { date: day, hours, st, periods, samples: list, daily: { sunrise: rise?.time, sunset: set?.time, length } };
+          }
+          const past = dayFor(previous), recent = dayFor(date);
+          let current = null;
+          if (Number.isSafeInteger(raw.current?.time) && finite(raw.current?.temperature_2m)) {
+            const wall = localMoment(raw.current.time * 1000, clock);
+            if (wall.date === date) current = { time: wall.time, temperature_2m: raw.current.temperature_2m,
+              apparent_temperature: numberFor("apparent_temperature", raw.current.apparent_temperature) };
+          }
+          return { date, at, source, clock, zone: raw.timezone, slots, slotsByTime, past, recent, current };
+        }
+
+        const apiQuery = new URLSearchParams({
+          latitude: String(LAT), longitude: String(LON), timezone: "auto", timeformat: "unixtime",
+          // Include both edges of the comparison, also across UTC offset changes.
+          past_days: "2", forecast_days: "2", temperature_unit: "celsius", wind_speed_unit: "ms", precipitation_unit: "mm",
+          hourly: hourlyFields.join(","), daily: dailyFields.join(","), current: currentFields.join(",")
+        });
+        let model = null, context = null, activeMetric = 0, selectedHour = 0, manualHour = false, graphMode = true;
+        let pending = null, lastAttempt = 0, requestDate = "", fetchError = "", geometry = null, resizeFrame = 0;
+        let timer = 0, active = true;
+        const clockHour = index => model.slots[index].label;
+        const limitHour = index => Math.max(0, Math.min(model.slots.length - 1, Math.round(index)));
+        function viewContext(now = Date.now()) {
+          const liveDate = model.date === localMoment(now, model.clock).date;
+          const reference = (liveDate ? now : model.at) / 1000;
+          const samples = model.recent.samples;
+          const sample = samples.filter(item => item.stamp <= reference).at(-1) ?? samples[0];
+          const pastName = liveDate ? "어제" : shortDay(model.past.date), recentName = liveDate ? "오늘" : shortDay(model.date);
+          const beforeFirst = sample.stamp > reference;
+          const ref = model.slotsByTime.get(sample.key).index;
+          return { liveDate, pastName, recentName, ref, beforeFirst, forecastStart: beforeFirst ? 0 : ref + 1 };
+        }
+
+        function setText(id,text) {
+          const node=$(id);
+          if (node.textContent!==text) node.textContent=text;
+        }
+        function renderStatus() {
+          const stamp=model ? localMoment(model.at, model.clock) : null;
+          setText("dateLine",model ? longDay(model.date) : "현지 시각 확인 중");
+          setText("zone",model ? "설정 위치의 현지 시각 · " + model.zone : "설정 위치의 현지 시각");
+          setText("stamp",stamp?`${shortDay(stamp.date)} ${stamp.time} 조회`:"");
+          let text="",kind="",notice="";
+          if (pending) { text="갱신 중";kind="busy"; }
+          else if (fetchError) { text=model?"저장 자료":"연결 실패";kind=model?"saved":"error"; }
+          else if (model?.source==="network") { text="갱신 완료";kind="ok"; }
+          else { text=model?"저장 자료":"불러오는 중";kind=model?"saved":"busy"; }
+          $("status").dataset.kind=kind;
+          setText("status",text);
+          if (model && !context.liveDate) {
+            const a=model.past.date, b=model.recent.date;
+            notice=`${fetchError ? "최신 자료를 받지 못했습니다." : "최신 자료를 확인하고 있습니다."} 지금 보이는 수치는 ${a}부터 ${b}까지의 저장 자료입니다.`;
+          } else if (model && fetchError) {
+            notice=`${fetchError} ${shortDay(stamp.date)} ${stamp.time}에 조회한 자료를 표시합니다.`;
+          }
+          setText("alert",notice);
+          $("alert").hidden=!notice;
+          $("refresh").disabled=Boolean(pending);
+          $("refresh").classList.toggle("busy",Boolean(pending));
+          $("refresh").setAttribute("aria-busy",String(Boolean(pending)));
+          if (!model) {
+            setText("emptyTitle",fetchError?"날씨를 불러오지 못했습니다":"설정 위치의 날씨를 불러오는 중입니다");
+            setText("emptyText",fetchError?`${fetchError} 연결을 확인한 뒤 위의 새로고침을 눌러 주세요.`:"두 날의 같은 시간대를 맞추고 있습니다.");
+          }
+        }
+        function heroDay(day,name,row,today) {
+          const { icon, description:sky } = getWeatherDetails(row.weather_code, row.is_day !== 0);
+          const label=context.liveDate?shortWithDay(day.date):weekday(day.date)+"요일";
+          const temp=finite(row.temperature_2m)?`${number(row.temperature_2m)}<small>°C</small>`:"—";
+          return `<div class="day"><div class="hero-date"><span class="${today?"new":"old"}">${name}</span><time datetime="${day.date}">${label}</time></div>
+            <div class="temp-row"><strong class="temp-num">${temp}</strong><span class="sky"><span aria-hidden="true">${icon}</span>${sky}</span></div>
+            <div class="felt">체감 ${valueText(row.apparent_temperature,"°C")}</div></div>`;
+        }
+        function renderHero() {
+          const {past,recent}=model, {ref,liveDate,pastName,recentName}=context;
+          const a=past.hours[ref], b=recent.hours[ref];
+          const dt=gap(b.temperature_2m,a.temperature_2m), df=gap(b.apparent_temperature,a.apparent_temperature);
+          const previous=liveDate?"어제":"전날";
+          let headline="기온 비교 자료가 부족해요";
+          if (dt===0) headline=previous+"와 기온이 같아요";
+          else if (finite(dt)) headline=`${previous}보다 <span class="amount ${direction(dt)}">${number(Math.abs(dt))}°C</span> ${dt>0?"높아요":"낮아요"}`;
+          $("headline").innerHTML=headline;
+          let felt="이 시각의 체감온도 자료가 부족합니다.";
+          if (df===0) felt=`체감온도는 ${previous}와 같아요.`;
+          else if (finite(df)) {
+            const also=finite(dt) && dt*df>0;
+            const opposite=finite(dt) && dt*df<0;
+            felt=`체감온도${also?"도":"는"} ${opposite?"오히려 ":""}${number(Math.abs(df))}°C ${df>0?"높아요":"낮아요"}.`;
+          }
+          setText("heroBasis", context.beforeFirst ? "첫 시간대 예보 비교" : liveDate ? "같은 시각 기온 비교" : "저장 시점의 같은 시각 비교");
+          setText("refHour",clockHour(ref) + " 현지 시각");
+          setText("feelSentence",felt);
+          $("dayPair").innerHTML=heroDay(past,pastName,a,false)+heroDay(recent,recentName,b,true);
+        }
+        function renderDaily() {
+          const y=model.past.st,t=model.recent.st;
+          const rows=[
+            ["🌡️","최고기온","high","°C",1,true],["❄️","최저기온","low","°C",1,true],
+            ["🌧️","총강수량","rain","mm",1,false],["💨","최대풍속","wind","m/s",1,false]
+          ];
+          setText("briefNote",context.liveDate?"오늘 남은 시간 예보 포함":"저장 당시 하루 예보 포함");
+          $("briefRows").innerHTML=rows.map(([icon,title,key,unit,n,thermal])=>`<tr>
+            <th scope="row"><span class="emoji" aria-hidden="true">${icon}</span>${title}</th>
+            <td>${valueText(y[key],unit,n)}</td><td>${valueText(t[key],unit,n)}</td>
+            <td>${deltaBadge(gap(t[key],y[key],n),unit,n,thermal)}</td></tr>`).join("");
+        }
+        function renderPeriods() {
+          setText("periodNote",`현지 시간대 평균 · ${context.pastName} → ${context.recentName}`);
+          const periods=[["🌙","새벽",0],["🌅","오전",6],["☀️","오후",12],["🌆","저녁",18]];
+          $("periodGrid").innerHTML=periods.map(([icon,label,start])=>{
+            const a=model.past.periods[start/6], b=model.recent.periods[start/6], d=gap(b.feel,a.feel);
+            const phrase=!finite(d)?"비교 자료 없음":d===0?"체감온도 같음":`${number(Math.abs(d))}°C ${d>0?"높음":"낮음"}`;
+            return `<article class="card period"><div class="period-heading"><h4><span aria-hidden="true">${icon}</span>${label}</h4><span class="note">${pad(start)}–${pad(start+6)}시</span></div>
+              <div class="two-temps"><span class="read-old">${valueText(a.feel,"°")}</span><span class="arrow">→</span><span class="read-new">${valueText(b.feel,"°")}</span></div>
+              <p class="period-delta ${direction(d)}">${phrase}</p>
+              <div class="period-small">강수 ${valueText(a.rain,"mm")} → ${valueText(b.rain,"mm")}<br>최대풍속 ${valueText(a.wind,"m/s")} → ${valueText(b.wind,"m/s")}</div></article>`;
+          }).join("");
+        }
+        function simpleTable(rows,caption) {
+          const {pastName,recentName}=context;
+          return `<table class="data-table"><caption class="sr">${caption}</caption><thead><tr><th scope="col">항목</th><th scope="col">${pastName}</th><th scope="col">${recentName}</th><th scope="col">차이</th></tr></thead><tbody>${rows.map(([name,a,b,delta])=>`<tr><th scope="row">${name}</th><td>${a}</td><td>${b}</td><td>${delta}</td></tr>`).join("")}</tbody></table>`;
+        }
+        function renderDetails() {
+          const a=model.past.st, b=model.recent.st;
+          const rows=[
+            ["평균기온","mean","°C",1],["평균 체감","feel","°C",1],["최고 체감","feelHigh","°C",1],["최저 체감","feelLow","°C",1],
+            ["일교차","range","°C",1],["평균 습도","humid","%",0],["최대 강수확률","prob","%",0],["최대 순간풍속","gust","m/s",1],
+            ["평균 구름량","cloud","%",0],["총신적설량","snow","cm",1]
+          ].map(([name,key,unit,n])=>[name,valueText(a[key],unit,n),valueText(b[key],unit,n),deltaText(gap(b[key],a[key],n),unit,n)]);
+          $("detailTable").innerHTML=simpleTable(rows,"하루 상세 수치 비교");
+          const mins=time=>time?Number(time.slice(0,2))*60+Number(time.slice(3,5)):null;
+          const y=model.past.daily, t=model.recent.daily;
+          const sunDelta=(value,longer=false)=>{
+            if (!finite(value)) return "—";
+            if (!value) return "같음";
+            const word=longer?(value>0?"길어짐":"짧아짐"):(value>0?"늦어짐":"빨라짐");
+            return `${Math.abs(value)}분 ${word}`;
+          };
+          const sun=["sunrise","sunset"].map((key,i)=>[i?"일몰":"일출",y[key]??"—",t[key]??"—",sunDelta(gap(mins(t[key]),mins(y[key]),0))]);
+          const length=day=>day.length;
+          const duration=value=>finite(value)&&value>=0?`${Math.floor(value/60)}시간 ${value%60}분`:"—";
+          sun.push(["낮 길이",duration(length(y)),duration(length(t)),sunDelta(gap(length(t),length(y),0),true)]);
+          $("sunTable").innerHTML=simpleTable(sun,"일출, 일몰과 낮 길이");
+          const c=model.current;
+          setText("latestModel",c?`${shortDay(model.date)} ${c.time} 모델 추정값은 기온 ${valueText(c.temperature_2m,"°C")}, 체감 ${valueText(c.apparent_temperature,"°C")}입니다. 첫 화면은 두 날짜의 같은 현지 시각을 비교합니다.`:"");
+        }
+        function renderAll() {
+          if (!model) { renderStatus();return; }
+          context=viewContext();
+          if (!manualHour) selectedHour=context.ref;
+          $("dashboard").hidden=false;
+          $("empty").hidden=true;
+          root.querySelectorAll("[data-day]").forEach(node=>{node.textContent=node.dataset.day==="past"?context.pastName:context.recentName;});
+          const picker = $("hourPick");
+          const signature = model.slots.map(slot => slot.key).join(",");
+          if (picker.dataset.slots !== signature) {
+            picker.replaceChildren(...model.slots.map(slot => new Option(slot.label, String(slot.index))));
+            picker.dataset.slots = signature;
+            $("plot").setAttribute("aria-valuemax", String(model.slots.length - 1));
+          }
+          renderHero();renderDaily();renderPeriods();renderDetails();renderMetric();renderStatus();
+        }
+
+
+        function makeControls() {
+          const primary=metrics.slice(0,primaryMetricCount).map((m,i)=>`<button class="metric" type="button" data-metric="${i}" aria-pressed="${i===activeMetric}">${m.label}</button>`);
+          const extra=metrics.slice(primaryMetricCount).map((m,i)=>`<option value="${i+primaryMetricCount}">${m.label}</option>`).join("");
+          $("metricPicks").innerHTML=primary.join("")+`<span class="choose-wrap" id="wc-extraWrap"><select id="wc-extraMetric" aria-label="추가 비교 항목"><option value="" disabled selected>더 보기</option>${extra}</select></span>`;
+          $("metricPicks").addEventListener("click",event=>{
+            const button=event.target.closest("button[data-metric]");
+            if (button) chooseMetric(Number(button.dataset.metric));
+          });
+          $("extraMetric").addEventListener("change",event=>chooseMetric(Number(event.target.value)));
+        }
+        function chooseMetric(i) {
+          if (metrics[i] && activeMetric!==i) { activeMetric=i;if (model) renderMetric(); }
+        }
+        function axisScale(metric,past,recent) {
+          if (metric.kind==="percent") return {lo:0,hi:100,step:25};
+          const values=[...past,...recent].filter(finite);
+          if (!values.length) return {lo:0,hi:4,step:1};
+          const hasBase=metric.kind!=="temp";
+          let low=hasBase?0:Math.min(...values), high=Math.max(...values);
+          if (high===low) {
+            if (hasBase) high+=1;
+            else {low-=1;high+=1;}
+          }
+          const range=(high-low)/4, magnitude=10**Math.floor(Math.log10(range)), factor=range/magnitude;
+          const step=([1,2,2.5,5,10].find(v=>v>=factor)??10)*magnitude;
+          return {lo:hasBase?0:Math.floor(low/step)*step,hi:Math.ceil(high/step)*step,step};
+        }
+        function runs(values) {
+          const result=[];
+          let part=[];
+          for (let i=0;i<values.length;i++) {
+            if (finite(values[i])) part.push([i,values[i]]);
+            else if (part.length) {result.push(part);part=[];}
+          }
+          if (part.length) result.push(part);
+          return result;
+        }
+        function drawChart() {
+          if (!model || !graphMode || $("graphView").hidden) return;
+          const host=$("plot"), w=host.clientWidth, h=host.clientHeight;
+          if (!w || !h) return;
+          const m=metrics[activeMetric], past=model.past.hours.map(row=>row[m.key]), recent=model.recent.hours.map(row=>row[m.key]);
+          const {lo,hi,step}=axisScale(m,past,recent);
+          const left=w<440?32:45, right=w<440?7:14, top=24, bottom=h-26, width=Math.max(1,w-left-right);
+          const last=model.slots.length - 1;
+          const band=width/model.slots.length, x=i=>left+(i+.5)*band, y=v=>bottom-(v-lo)*(bottom-top)/(hi-lo);
+          const f=v=>Number(v.toFixed(2));
+          geometry={left,band,x,y,past,recent,top,bottom,w};
+          const zoneStart=left+context.forecastStart*band;
+          const parts=[`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" aria-hidden="true" focusable="false"><defs>
+            <linearGradient id="wc-areaTint" x1="0" x2="0" y1="0" y2="1"><stop offset="0%" stop-color="var(--today)" stop-opacity=".15"/><stop offset="100%" stop-color="var(--today)" stop-opacity=".015"/></linearGradient>
+            <pattern id="wc-barHatch" width="5" height="5" patternUnits="userSpaceOnUse" patternTransform="rotate(40)"><rect width="5" height="5" fill="var(--old-soft)"/><path d="M0 0V5" stroke="var(--old)" stroke-width="2"/></pattern></defs>`];
+          if (context.forecastStart <= last) parts.push(`<rect class="future" x="${f(zoneStart)}" y="${top}" width="${f((model.slots.length-context.forecastStart)*band)}" height="${bottom-top}"/>`);
+          const ticks=Math.min(12,Math.round((hi-lo)/step));
+          for (let i=0;i<=ticks;i++) {
+            const value=lo+step*i, yy=f(y(value));
+            parts.push(`<line class="grid-line" x1="${left}" x2="${w-right}" y1="${yy}" y2="${yy}"/><text x="${left-7}" y="${yy+4}" text-anchor="end">${String(f(value)).replace("-","−")}</text>`);
+          }
+          const stride = w < 500 ? 6 : 3;
+          const xticks = model.slots.filter((slot, i) => i === 0 || i === last ||
+            (slot.hour % stride === 0 && slot.occurrence === 1 && (i === 0 || slot.hour !== model.slots[i-1].hour))).map(slot => slot.index);
+          for (const i of xticks) {
+            const anchor=i===last?"end":i===0?"start":"middle";
+            parts.push(`<text x="${f(x(i))}" y="${h-5}" text-anchor="${anchor}">${pad(model.slots[i].hour)}시</text>`);
+          }
+          const oldRuns=runs(past), newRuns=runs(recent);
+          if (m.kind==="bar") {
+            const bw=Math.max(1,Math.min(13,band*.39));
+            [past,recent].forEach((series,which)=>{
+              for (let i=0;i<series.length;i++) {
+                if (!finite(series[i]) || series[i]===0) continue;
+                const yy=f(y(series[i])), xx=f(x(i)+(which ? 0.4 : -bw-0.4));
+                parts.push(`<rect x="${xx}" y="${yy}" width="${f(bw)}" height="${f(Math.max(0,bottom-yy))}" fill="${which?"var(--today)":"url(#wc-barHatch)"}" stroke="${which?"var(--today)":"var(--old)"}" stroke-width=".8" rx="1"/>`);
+              }
+            });
+            if ([...past,...recent].every(v=>v===0)) {
+              parts.push(`<text x="${f(left+width/2)}" y="${f((top+bottom)/2-7)}" text-anchor="middle">${m.label}은 두 날 모두 0 ${m.unit}</text>`);
+            }
+          } else {
+            const path=part=>part.map(([i,v],k)=>`${k?"L":"M"}${f(x(i))},${f(y(v))}`).join(" ");
+            for (const part of newRuns) if (part.length>1) {
+              parts.push(`<path d="${path(part)} L${f(x(part.at(-1)[0]))},${bottom} L${f(x(part[0][0]))},${bottom} Z" fill="url(#wc-areaTint)"/>`);
+            }
+            for (const [pieces,klass,colour] of [[newRuns,"new-line","var(--today)"],[oldRuns,"old-line","var(--old)"]]) {
+              for (const part of pieces) {
+                if (part.length===1) parts.push(`<circle cx="${f(x(part[0][0]))}" cy="${f(y(part[0][1]))}" r="3.2" fill="${colour}"/>`);
+                else parts.push(`<path class="${klass}" d="${path(part)}"/>`);
+              }
+            }
+          }
+          if (!oldRuns.length && !newRuns.length) parts.push(`<text x="${f(left+width/2)}" y="${f((top+bottom)/2-7)}" text-anchor="middle">비교할 수치가 없습니다</text>`);
+          parts.push(`<line class="ref-line" x1="${f(x(context.ref))}" x2="${f(x(context.ref))}" y1="${top}" y2="${bottom}"/><g id="wc-selectionMarker"></g></svg>`);
+          host.innerHTML=parts.join("");
+          drawMarker();
+        }
+        function drawMarker() {
+          const marker=$("selectionMarker");
+          if (!geometry || !marker || !graphMode) return;
+          const {x,y,past,recent,top,bottom,w,band}=geometry, m=metrics[activeMetric], sx=x(selectedHour);
+          const tagWidth=clockHour(selectedHour).length > 5 ? 60 : 44;
+          const tagX=Math.max(0,Math.min(w-tagWidth,sx-tagWidth/2));
+          const parts=[`<line class="cursor-line" x1="${sx}" x2="${sx}" y1="${top-1}" y2="${bottom}"/>
+            <rect class="cursor-tag" x="${tagX}" y="1" width="${tagWidth}" height="19" rx="5"/><text class="cursor-label" x="${tagX+tagWidth/2}" y="14.7" text-anchor="middle">${clockHour(selectedHour)}</text>`];
+          for (const [series,isNew] of [[past,false],[recent,true]]) {
+            const v=series[selectedHour];
+            if (!finite(v)) continue;
+            const bar=m.kind==="bar", offset=bar?(isNew?1:-1)*Math.min(13,band*.39)*.5:0;
+            parts.push(`<circle cx="${sx+offset}" cy="${y(v)}" r="${isNew?3.8:5.7}" fill="${isNew?"var(--today)":"var(--card)"}" stroke="${isNew?"var(--card)":"var(--old)"}" stroke-width="${isNew?1.4:2.1}"/>`);
+          }
+          marker.innerHTML=parts.join("");
+        }
+        function renderHourlyTable() {
+          const m=metrics[activeMetric];
+          setText("tableCaption",`시간별 ${m.label} 비교. 단위 ${m.unit}.`);
+          $("hourRows").innerHTML=model.past.hours.map((a,h)=>{
+            const b=model.recent.hours[h], d=gap(b[m.key],a[m.key],m.n);
+            const tag=h >= context.forecastStart ? "예보" : h === context.ref ? (context.liveDate ? "현재" : "기준") : "";
+            return `<tr data-hour="${h}" class="${h===context.ref?"ref-row":""} ${h===selectedHour?"selected-row":""}"><th scope="row">${clockHour(h)}${tag?`<span class="small-tag">${tag}</span>`:""}</th><td>${valueText(a[m.key],m.unit,m.n)}</td><td class="new-cell">${valueText(b[m.key],m.unit,m.n)}</td><td>${deltaText(d,m.unit,m.n)}</td></tr>`;
+          }).join("");
+        }
+        function scrollTableToSelection() {
+          if (graphMode) return;
+          const box=$("hourScroll"), row=$("hourRows").children[selectedHour];
+          if (!row) return;
+          const offset=row.getBoundingClientRect().top-box.getBoundingClientRect().top+box.scrollTop;
+          box.scrollTop=Math.max(0,offset-box.clientHeight/2+row.clientHeight/2);
+        }
+        function readValue(value,unit,n) {
+          return finite(value)?`${number(value,n)}<small>${unit}</small>`:"—";
+        }
+        function renderSelection() {
+          const m=metrics[activeMetric], a=model.past.hours[selectedHour][m.key], b=model.recent.hours[selectedHour][m.key], d=gap(b,a,m.n);
+          $("readPast").innerHTML=readValue(a,m.unit,m.n);
+          $("readRecent").innerHTML=readValue(b,m.unit,m.n);
+          $("readDiff").innerHTML=finite(d)?`${signNumber(d,m.n)}<small>${deltaUnit(m.unit)}</small>`:"—";
+          $("hourPick").value=selectedHour;
+          setText("refButton",context.beforeFirst?"첫 비교 시각":context.liveDate?"현재 시각":"기준 시각");
+          const selectedType=selectedHour>=context.forecastStart?"예보":"시간별 모델값";
+          $("plot").setAttribute("aria-valuenow",String(selectedHour));
+          $("plot").setAttribute("aria-valuetext",`${clockHour(selectedHour)}, ${context.pastName} ${valueText(a,m.unit,m.n)}, ${context.recentName} ${valueText(b,m.unit,m.n)}, 차이 ${deltaText(d,m.unit,m.n)}, ${selectedType}`);
+          if (graphMode) drawMarker();
+          else {
+            const old=$("hourRows").querySelector(".selected-row");
+            old?.classList.remove("selected-row");
+            $("hourRows").children[selectedHour]?.classList.add("selected-row");
+          }
+        }
+        function chooseHour(value,manual=true,scroll=false) {
+          if (!model || !finite(value)) return;
+          manualHour=manual;
+          const next=limitHour(value);
+          if (next!==selectedHour) { selectedHour=next;renderSelection(); }
+          if (scroll) scrollTableToSelection();
+        }
+        function renderMetric() {
+          const m=metrics[activeMetric], bar=m.kind==="bar", percent=m.kind==="percent";
+          $("metricPicks").querySelectorAll("[data-metric]").forEach(button=>button.setAttribute("aria-pressed",String(Number(button.dataset.metric)===activeMetric)));
+          $("extraMetric").value=activeMetric>=primaryMetricCount?String(activeMetric):"";
+          $("extraWrap").classList.toggle("active",activeMetric>=primaryMetricCount);
+          $("graphMode").setAttribute("aria-pressed",String(graphMode));
+          $("tableMode").setAttribute("aria-pressed",String(!graphMode));
+          $("graphView").hidden=!graphMode;
+          $("tableView").hidden=graphMode;
+          $("legend").hidden=!graphMode;
+          $("legend").classList.toggle("is-bar",bar);
+          $("zoneKey").hidden=context.forecastStart >= model.slots.length;
+          setText("zoneText",context.liveDate?"오늘 남은 예보":"저장 시각 이후 예보");
+          setText("axisTitle",`${m.label} (${m.unit})`);
+          const isAccumulated=bar || m.key==="precipitation_probability" || m.key==="wind_gusts_10m";
+          const basis=bar?"직전 1시간 합계":m.key==="precipitation_probability"?"직전 1시간의 강수확률":"직전 1시간 최댓값";
+          setText("chartContext",isAccumulated?`표시 시각 ${basis}`:`${clockHour(context.ref)} ${context.liveDate?"현지 시각 기준":"저장 자료 기준"}`);
+          const help=graphMode?"그래프를 누르거나, 그래프에 초점을 둔 뒤 방향키로 시각을 바꿀 수 있습니다.":"두 날짜의 같은 시각을 한 줄씩 비교합니다.";
+          setText("chartHelp",help+(percent?" 차이는 퍼센트포인트(%p)입니다.":""));
+          if (graphMode) drawChart(); else renderHourlyTable();
+          renderSelection();
+        }
+
+
+        function readCache() {
+          try {
+            const entry = JSON.parse(localStorage.getItem(cacheKey));
+            if (entry) model = unpack(entry, "cache");
+          } catch { /* Damaged or unavailable storage does not block live weather. */ }
+        }
+        function saveCache(record) {
+          try {
+            const keys = Object.keys(localStorage).filter(key => key.startsWith(cachePrefix) && key !== cacheKey);
+            if (keys.length >= 8) {
+              const savedAt = key => {
+                try { return JSON.parse(localStorage.getItem(key))?.at || 0; } catch { return 0; }
+              };
+              keys.sort((a,b) => savedAt(a) - savedAt(b));
+              for (const key of keys.slice(0, keys.length - 7)) localStorage.removeItem(key);
+            }
+            let existing;
+            try { existing = JSON.parse(localStorage.getItem(cacheKey)); } catch { /* Replace damaged data. */ }
+            if (existing?.lat === LAT && existing?.lon === LON && existing.at > record.at && existing.at <= Date.now()) return;
+            localStorage.setItem(cacheKey, JSON.stringify(record));
+          } catch { /* Current weather still renders when the cache is full. */ }
+        }
+
+        async function fetchComparison() {
+          if (!active || document.hidden || pending) return;
+          const controller = new AbortController();
+          pending = controller;
+          const started = Date.now();
+          lastAttempt = started;
+          requestDate = model ? localMoment(started, model.clock).date : "";
+          fetchError = "";
+          renderAll();
+          try {
+            const { response, data } = await fetchJsonWithTimeout(`${CONFIG.API_BASE_URL}?${apiQuery}`, {
+              signal: controller.signal, cache: "no-store", credentials: "omit"
+            });
+            if (controller !== pending) return;
+            if (!response.ok) throw Error(response.status === 429 ? "RATE_LIMIT" : "HTTP");
+            const record = { lat: LAT, lon: LON, at: started, raw: data };
+            const next = unpack(record, "network");
+            const oldSlot = manualHour && model ? model.slots[selectedHour].key : null;
+            if (model?.date !== next.date || !next.slotsByTime.has(oldSlot)) manualHour = false;
+            if (manualHour) selectedHour = next.slotsByTime.get(oldSlot).index;
+            model = next;
+            requestDate = next.date;
+            saveCache(record);
+          } catch (error) {
+            if (controller !== pending) return;
+            fetchError = error.message === "RATE_LIMIT" ? "날씨 서버의 요청 한도에 도달했습니다. 잠시 후 다시 시도해 주세요."
+              : error.name === "TimeoutError" ? "날씨 서버의 응답이 늦어 갱신하지 못했습니다." : "최신 날씨를 불러오지 못했습니다.";
+          } finally {
+            if (controller === pending) {
+              pending = null;
+              renderAll();
+              if (model && requestDate !== localMoment(Date.now(), model.clock).date) queueMicrotask(tick);
+            }
+          }
+        }
+        function tick() {
+          clearTimeout(timer);
+          if (!active || document.hidden) return;
+          const now = Date.now();
+          if (model) {
+            const next = viewContext(now);
+            if (!context || context.liveDate !== next.liveDate || context.ref !== next.ref || context.beforeFirst !== next.beforeFirst) {
+              if (context && context.liveDate !== next.liveDate) manualHour = false;
+              renderAll();
+            }
+          }
+          if (!lastAttempt || now < lastAttempt || now - lastAttempt >= INTERVAL
+              || (model && requestDate !== localMoment(now, model.clock).date)) {
+            void fetchComparison();
+          }
+          const untilRefresh = lastAttempt + INTERVAL - now;
+          const untilMinute = 60000 - now % 60000 + 30;
+          timer = setTimeout(tick, untilRefresh > 0 ? Math.min(untilMinute, untilRefresh) : untilMinute);
+        }
+
+        function setView(showGraph) {
+          if (!model || graphMode===showGraph) return;
+          graphMode=showGraph;renderMetric();
+          if (!graphMode) scrollTableToSelection();
+        }
+        function plotHour(event) {
+          if (!geometry || !graphMode) return;
+          const px=event.clientX-$("plot").getBoundingClientRect().left;
+          chooseHour(Math.floor((px-geometry.left)/geometry.band));
+        }
+        $("plot").addEventListener("pointermove",event=>{
+          if (event.pointerType==="mouse" || event.buttons===1) plotHour(event);
+        });
+        $("plot").addEventListener("pointerdown",plotHour);
+        $("plot").addEventListener("keydown",event=>{
+          if (!model) return;
+          const steps={ArrowRight:1,ArrowLeft:-1,ArrowUp:1,ArrowDown:-1,PageUp:6,PageDown:-6};
+          let target;
+          if (Object.hasOwn(steps,event.key)) target=selectedHour+steps[event.key];
+          else if (event.key==="Home") target=0;
+          else if (event.key==="End") target=model.slots.length - 1;
+          else return;
+          event.preventDefault();chooseHour(target);
+        });
+        $("hourPick").addEventListener("change",event=>chooseHour(Number(event.target.value),true,true));
+        $("refButton").addEventListener("click",()=>{if (context) chooseHour(context.ref,false,true);});
+        $("graphMode").addEventListener("click",()=>setView(true));
+        $("tableMode").addEventListener("click",()=>setView(false));
+        $("refresh").addEventListener("click", fetchComparison);
+        $("theme").addEventListener("click", () => {
+          const theme = document.documentElement.dataset.theme === "dark" ? "light" : "dark";
+          if (window.parent !== window) {
+            window.parent.postMessage({ type: "requestWeatherTheme", theme }, window.location.origin);
+          } else {
+            applyTheme(theme);
+            try { localStorage.setItem("theme", theme); } catch { /* Theme still applies for this visit. */ }
+          }
+        });
+        function resized() {
+          cancelAnimationFrame(resizeFrame);
+          resizeFrame = requestAnimationFrame(drawChart);
+        }
+        if (typeof ResizeObserver === "function") new ResizeObserver(resized).observe($("plot"));
+        else window.addEventListener("resize", resized);
+        document.addEventListener("visibilitychange", tick);
+        window.addEventListener("online", fetchComparison);
+        window.addEventListener("pagehide", () => {
+          active = false;
+          clearTimeout(timer);
+          cancelAnimationFrame(resizeFrame);
+          if (pending) {
+            const previous = pending;
+            pending = null;
+            lastAttempt = 0;
+            previous.abort();
+          }
+        });
+        window.addEventListener("pageshow", () => { active = true; tick(); });
+        makeControls();
+        readCache();
+        if (model) {
+          lastAttempt = model.at;
+          requestDate = model.date;
+        }
+        renderAll();
+        tick();
+    }
+
     function createMonthlyWeather() {
         if (LAT === null || LON === null) return null;
         const root = document.getElementById('monthlyWeather');
@@ -2324,7 +2993,7 @@
         const forecastLifetime = 30 * 60 * 1000;
         const storePrefix = 'mothnote_weather_calendar_v1:';
         const locationPrefix = `${storePrefix}${LAT},${LON}:`;
-        const coordinates = `${Math.abs(LAT)}°${LAT < 0 ? 'S' : 'N'}, ${Math.abs(LON)}°${LON < 0 ? 'W' : 'E'}`;
+        const coordinates = formatWeatherCoordinates();
         let zone = '', dateFormatter = null, today = '', selected = '', year = 0, month = 0;
         let metric = 'mean', current = {}, prior = {}, recent = {};
         let controller = null, lastLoad = 0, hadErrors = false;
@@ -2924,12 +3593,27 @@
     }
 
     function initialize() {
-        const activeTheme = THEME || 'light';
+        let activeTheme = THEME;
+        if (window.parent === window && !urlParams.has('theme')) {
+            const scheme = matchMedia('(prefers-color-scheme: dark)');
+            const preference = () => {
+                try {
+                    const saved = localStorage.getItem('theme');
+                    if (saved === 'dark' || saved === 'light') return saved;
+                } catch { /* Follow the system setting if storage is unavailable. */ }
+                return null;
+            };
+            activeTheme = preference() ?? (scheme.matches ? 'dark' : 'light');
+            scheme.addEventListener('change', event => {
+                if (!preference()) applyTheme(event.matches ? 'dark' : 'light');
+            });
+        }
         applyTheme(activeTheme);
         document.body.classList.add('theme-applied');
         setupWeatherEffectsCanvas();
         setupEventListeners();
         loadWeatherData();
+        initializeWeatherComparison();
     }
 
     const monthlyWeather = createMonthlyWeather();

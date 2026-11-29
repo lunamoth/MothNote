@@ -6,7 +6,7 @@ MothNote 는 아래에 명시된 서비스, 오픈소스 덕분에 만들어질 
 
 - **용도**: 날씨 기능에 필요한 날씨 데이터를 가져오기 위해 사용됩니다.
 - **출처**: https://open-meteo.com/
-- **라이선스**: Attribution 4.0 International (CC BY 4.0)
+- **라이선스**: [Attribution 4.0 International (CC BY 4.0)](https://creativecommons.org/licenses/by/4.0/)
 
 API data are offered under Attribution 4.0 International (CC BY 4.0)
 You are free to share: copy and redistribute the material in any medium or format and adapt: remix, transform, and build upon the material.

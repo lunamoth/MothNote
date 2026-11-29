@@ -1961,6 +1961,13 @@ const setupFeatureToggles = () => {
     applyStoredTheme(themeToggleBtn);
 
     if(themeToggleBtn) {
+        window.addEventListener('message', event => {
+            if (event.origin !== window.location.origin || event.source !== dashboard?.dom.weatherIframe?.contentWindow
+                || event.data?.type !== 'requestWeatherTheme' || !['light', 'dark'].includes(event.data.theme)) return;
+            if (document.body.classList.contains('dark-mode') !== (event.data.theme === 'dark')) {
+                themeToggleBtn.click();
+            }
+        });
         themeToggleBtn.addEventListener('click', () => {
             document.body.classList.toggle('dark-mode');
             const theme = document.body.classList.contains('dark-mode') ? 'dark' : 'light';

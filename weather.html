@@ -2151,6 +2151,312 @@
             .mw-details { grid-template-columns: 1fr; }
         }
 
+        /* 어제와 오늘 날씨 비교 */
+        #weatherCompare { color-scheme: light;
+            --card:var(--card-bg-color); --surface:#f1f5f6; --hover:#e7eff0;
+            --ink:#172e38; --sub:#455e68; --muted:#596e77; --line:#d7e1e4;
+            --today:#006f75; --today-soft:#e6f4f2; --old:#955b1b; --old-soft:#f8efdf;
+            --rise:#a34614; --fall:#145e9b; --rise-bg:#fff0e4; --fall-bg:#eaf3fe;
+            --axis:#506773; --grid:#d5e1e4; --future:#edf6f5; --focus:#007f92;
+            --alert:#714c13; --alert-bg:#fff5da; --alert-line:#dfc47f;
+            --hero:#113841; --hero-end:#194c53; --hero-sub:#c6dce0;
+            --hero-today:#87ece0; --hero-old:#ffca84;
+            --number:"Inter","Segoe UI","Helvetica Neue",Arial,sans-serif;
+            --body:var(--font-family); }
+        :root[data-theme="dark"] #weatherCompare { color-scheme:dark;
+            --card:var(--card-bg-color); --surface:#203239; --hover:#2a3d44;
+            --ink:#eef5f6; --sub:#c2d2d6; --muted:#a9bec4; --line:#354950;
+            --today:#79dcd2; --today-soft:#1b403f; --old:#edb779; --old-soft:#3a3024;
+            --rise:#ffba88; --fall:#9ecbff; --rise-bg:#3b302a; --fall-bg:#203a4c;
+            --axis:#b3c7cb; --grid:#3a4f55; --future:#1c3337; --focus:#8de5df;
+            --alert:#ffe1a1; --alert-bg:#3c3525; --alert-line:#6c5b35;
+            --hero:#11353c; --hero-end:#1b4146; }
+        #weatherCompare *, #weatherCompare *::before, #weatherCompare *::after { box-sizing:border-box }
+        #weatherCompare button, #weatherCompare select, #weatherCompare input { font:inherit;color:inherit }
+        #weatherCompare button, #weatherCompare select { cursor:pointer }
+        #weatherCompare button:disabled { cursor:wait }
+        #weatherCompare button:focus-visible, #weatherCompare select:focus-visible, #weatherCompare a:focus-visible, #weatherCompare [tabindex]:focus-visible { outline:3px solid var(--focus);outline-offset:3px }
+        #weatherCompare [hidden] { display:none!important }
+        #weatherCompare h3, #weatherCompare h4, #weatherCompare p, #weatherCompare figure { margin:0 }
+        #weatherCompare h3, #weatherCompare h4 { line-height:1.28;letter-spacing:-.045em }
+        #weatherCompare .tools, #weatherCompare .where, #weatherCompare .status-line, #weatherCompare .card-heading, #weatherCompare .hero-meta, #weatherCompare .hero-date, #weatherCompare .legend, #weatherCompare .chart-tools, #weatherCompare .key, #weatherCompare .segmented, #weatherCompare .period-heading { display:flex;align-items:center }
+        #weatherCompare .tools { gap:8px }
+        #weatherCompare .btn, #weatherCompare .mode-btn, #weatherCompare .metric, #weatherCompare .choose-wrap select, #weatherCompare .reset { border:1px solid var(--line);border-radius:9px;background:var(--card);font-size:.9rem;font-weight:680 }
+        #weatherCompare .btn { min-height:41px;padding:.4rem .85rem;display:inline-flex;align-items:center;justify-content:center;gap:7px }
+        #weatherCompare .btn:hover, #weatherCompare .metric:hover, #weatherCompare .choose-wrap select:hover, #weatherCompare .reset:hover { background:var(--surface) }
+        #weatherCompare .icon-btn { width:41px;padding:0 }
+        #weatherCompare .glyph { font-family:system-ui,sans-serif;font-size:1.25rem;font-weight:500;line-height:1 }
+        #weatherCompare .refresh-glyph { display:inline-block;font-size:1.28rem;font-family:Arial,sans-serif;line-height:1 }
+        #weatherCompare .busy .refresh-glyph { animation:wc-refresh-spin 1.1s linear infinite }
+        @keyframes wc-refresh-spin { to { transform:rotate(360deg) } }
+        #weatherCompare .context { display:flex;align-items:center;justify-content:space-between;gap:12px;padding:22px 2px 15px;flex-wrap:wrap }
+        #weatherCompare .where, #weatherCompare .status-line { gap:8px;font-size:.88rem;color:var(--sub) }
+        #weatherCompare .where { font-weight:660;flex-wrap:wrap }
+        #weatherCompare .status-line { flex-wrap:wrap;column-gap:9px;row-gap:3px }
+        #weatherCompare .status { display:inline-flex;align-items:center;gap:6px;font-weight:680;color:var(--today) }
+        #weatherCompare .status::before { content:"";width:7px;height:7px;border-radius:50%;background:currentColor }
+        #weatherCompare .status[data-kind="busy"] { color:var(--sub) }
+        #weatherCompare .status[data-kind="saved"], #weatherCompare .status[data-kind="error"] { color:var(--alert) }
+        #weatherCompare .stamp, #weatherCompare .foot { color:var(--muted) }
+        #weatherCompare .alert { margin:0 0 14px;padding:11px 15px;background:var(--alert-bg);border:1px solid var(--alert-line);border-radius:10px;color:var(--alert);font-size:.9rem }
+        #weatherCompare .card { background:var(--card);border:1px solid var(--line);border-radius:17px }
+        #weatherCompare .top-grid { display:grid;grid-template-columns:minmax(0,1.24fr) minmax(0,1fr);gap:16px;align-items:stretch }
+        #weatherCompare .hero { position:relative;overflow:hidden;isolation:isolate;display:flex;flex-direction:column;justify-content:space-between;min-width:0;padding:26px 29px 25px;border-radius:17px;background:linear-gradient(111deg,var(--hero),var(--hero-end));color:#fff }
+        #weatherCompare .hero::before { position:absolute;z-index:-1;content:"";pointer-events:none;right:0;top:0;width:49%;height:82%;background:repeating-radial-gradient(ellipse at 108% -16%,transparent 0 18px,rgba(194,242,232,.085) 19px 20px,transparent 21px 32px);mask-image:linear-gradient(212deg,#000 0%,transparent 72%) }
+        #weatherCompare .hero-meta { gap:8px;flex-wrap:wrap;color:var(--hero-sub);font-size:.9rem;font-weight:600 }
+        #weatherCompare .hero-meta .time-badge { font-family:var(--number);font-weight:740;background:#27545a;color:#e3fffa;padding:1px 8px;border:1px solid #507478;border-radius:5px;font-size:.84rem;letter-spacing:.02em }
+        #weatherCompare .hero h3 { margin:12px 0 6px;font-size:clamp(1.85rem,3.05vw,2.75rem);font-weight:790;line-height:1.24 }
+        #weatherCompare .hero .amount { white-space:nowrap;color:#fff }
+        #weatherCompare .hero .amount.down { color:#9ce1ff }
+        #weatherCompare .hero .amount.up { color:#ffd39c }
+        #weatherCompare .hero-sub { font-size:1rem;color:#dfedef }
+        #weatherCompare .day-pair { display:grid;grid-template-columns:1fr 1fr;margin-top:23px;padding-top:17px;border-top:1px solid #497078 }
+        #weatherCompare .day { min-width:0;padding-right:14px }
+        #weatherCompare .day+.day { padding-left:22px;border-left:1px solid #497078;padding-right:0 }
+        #weatherCompare .hero-date { gap:7px;font-size:.9rem;font-weight:700;flex-wrap:wrap }
+        #weatherCompare .hero .old { color:var(--hero-old) }
+        #weatherCompare .hero .new { color:var(--hero-today) }
+        #weatherCompare .hero-date time { font-size:.82rem;font-weight:520;color:var(--hero-sub) }
+        #weatherCompare .temp-row { display:flex;align-items:baseline;gap:9px;flex-wrap:wrap;row-gap:0;margin:3px 0 2px }
+        #weatherCompare .temp-num { color:#fff;font:700 clamp(2.15rem,3.1vw,2.85rem)/1.25 var(--number);letter-spacing:-.045em;white-space:nowrap;font-variant-numeric:tabular-nums }
+        #weatherCompare .temp-num small { font-size:.48em;font-weight:570;letter-spacing:-.02em;margin-left:2px }
+        #weatherCompare .sky { font-size:.9rem;color:#eff8f7;display:inline-flex;align-items:center;gap:4px }
+        #weatherCompare .sky span { font-size:1.15rem }
+        #weatherCompare .felt { font-size:.9rem;color:var(--hero-sub) }
+        #weatherCompare .brief { padding:23px 25px 17px;min-width:0 }
+        #weatherCompare .card-heading { justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap }
+        #weatherCompare h3.section-title { font-size:1.35rem;font-weight:780 }
+        #weatherCompare .note { font-size:.86rem;color:var(--muted) }
+        #weatherCompare .brief-table, #weatherCompare .data-table, #weatherCompare .hour-table { width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums }
+        #weatherCompare .brief-table { margin-top:12px }
+        #weatherCompare th, #weatherCompare td { vertical-align:middle }
+        #weatherCompare .brief-table th, #weatherCompare .brief-table td { text-align:right;padding:8px 0 8px 5px;white-space:nowrap }
+        #weatherCompare .brief-table th:first-child, #weatherCompare .brief-table td:first-child { text-align:left;padding-left:0 }
+        #weatherCompare .brief-table thead th, #weatherCompare .data-table thead th, #weatherCompare .hour-table thead th { font-size:.8rem;color:var(--muted);font-weight:600 }
+        #weatherCompare .brief-table thead th { padding-top:0;padding-bottom:6px }
+        #weatherCompare .brief-table tbody tr, #weatherCompare .data-table tbody tr, #weatherCompare .hour-table tbody tr { border-top:1px solid var(--line) }
+        #weatherCompare .brief-table tbody th { font-size:.94rem;font-weight:650 }
+        #weatherCompare .brief-table tbody td { font:600 1rem/1.45 var(--number);letter-spacing:-.015em;color:var(--sub) }
+        #weatherCompare .brief-table tbody td:nth-child(3) { font-weight:770;color:var(--today) }
+        #weatherCompare .brief-table .emoji { display:inline-block;width:1.75em;font-size:1rem;line-height:1 }
+        #weatherCompare .change { display:inline-block;white-space:nowrap;border-radius:6px;padding:2px 6px;font:650 .88rem/1.5 var(--body);font-variant-numeric:tabular-nums;color:var(--sub);background:var(--surface) }
+        #weatherCompare .change.down { color:var(--fall);background:var(--fall-bg) }
+        #weatherCompare .change.up { color:var(--rise);background:var(--rise-bg) }
+        #weatherCompare .chart-card { margin-top:17px;padding:23px 27px 20px;min-width:0 }
+        #weatherCompare .chart-top, #weatherCompare .section-top { display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap }
+        #weatherCompare .chart-top h3, #weatherCompare .section-top h3 { font-size:1.48rem;font-weight:780 }
+        #weatherCompare .segmented { padding:3px;background:var(--surface);border:1px solid var(--line);border-radius:10px;gap:1px;flex-shrink:0 }
+        #weatherCompare .mode-btn { min-height:32px;border:0;background:transparent;padding:4px 11px;color:var(--muted);border-radius:7px;font-size:.87rem }
+        #weatherCompare .mode-btn[aria-pressed="true"] { background:var(--card);box-shadow:0 1px 3px #142d352b;color:var(--ink) }
+        #weatherCompare .mode-btn svg { width:15px;height:15px;vertical-align:-2px;margin-right:3px }
+        #weatherCompare .chart-tools { justify-content:space-between;align-items:center;gap:12px 16px;flex-wrap:wrap;margin:18px 0 11px }
+        #weatherCompare .metric-picks { display:flex;flex-wrap:wrap;gap:6px }
+        #weatherCompare .metric, #weatherCompare .choose-wrap select, #weatherCompare .reset { min-height:36px }
+        #weatherCompare .metric { padding:4px 12px;color:var(--sub) }
+        #weatherCompare .metric[aria-pressed="true"], #weatherCompare .choose-wrap.active select { background:var(--today-soft);border-color:var(--today);color:var(--today) }
+        #weatherCompare .choose-wrap { display:inline-flex;position:relative;align-items:center }
+        #weatherCompare .choose-wrap::after { content:"";pointer-events:none;position:absolute;right:13px;top:50%;width:6px;height:6px;border-right:1.6px solid;border-bottom:1.6px solid;transform:translateY(-68%) rotate(45deg);color:var(--sub) }
+        #weatherCompare .choose-wrap select { appearance:none;padding:3px 30px 3px 11px;background:var(--card);color:var(--sub) }
+        #weatherCompare .legend { flex-wrap:wrap;gap:7px 15px;color:var(--sub);font-size:.86rem;font-weight:630 }
+        #weatherCompare .key { gap:6px }
+        #weatherCompare .swatch { width:22px;height:0;border-top:3px solid var(--today) }
+        #weatherCompare .swatch.prev { border-top:3px dashed var(--old) }
+        #weatherCompare .swatch.zone { width:12px;height:12px;background:var(--future);border:1px solid var(--today);border-radius:2px }
+        #weatherCompare .legend.is-bar .swatch:not(.zone) { width:12px;height:12px;border:1.5px solid var(--today);border-radius:2px;background:var(--today) }
+        #weatherCompare .legend.is-bar .swatch.prev { background:repeating-linear-gradient(-45deg,transparent 0 2px,var(--old) 2px 3px,transparent 3px 5px);border-color:var(--old) }
+        #weatherCompare .chart-caption { display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:1.7rem;font-size:.85rem;color:var(--muted);flex-wrap:wrap }
+        #weatherCompare .axis-title { font-weight:680;color:var(--sub) }
+        #weatherCompare .plot { width:100%;height:216px;cursor:crosshair;touch-action:pan-y;user-select:none;outline-offset:1px }
+        #weatherCompare .plot svg { display:block;width:100%;height:100%;overflow:visible }
+        #weatherCompare .plot text { font:500 13px var(--body);fill:var(--axis);pointer-events:none }
+        #weatherCompare .plot .grid-line { stroke:var(--grid);stroke-width:1 }
+        #weatherCompare .plot .future { fill:var(--future) }
+        #weatherCompare .plot .old-line, #weatherCompare .plot .new-line { fill:none;stroke-linecap:round;stroke-linejoin:round }
+        #weatherCompare .plot .old-line { stroke:var(--old);stroke-width:2.5;stroke-dasharray:6 6 }
+        #weatherCompare .plot .new-line { stroke:var(--today);stroke-width:3.4 }
+        #weatherCompare .plot .ref-line { stroke:var(--muted);stroke-width:1;stroke-dasharray:3 4 }
+        #weatherCompare .plot .cursor-line { stroke:var(--today);stroke-width:1.35 }
+        #weatherCompare .plot .cursor-tag { fill:var(--today) }
+        #weatherCompare .plot .cursor-label { fill:var(--card);font:700 12px var(--number) }
+        #weatherCompare .readout { display:grid;grid-template-columns:minmax(180px,1.3fr) repeat(3,minmax(0,1fr));gap:0;background:var(--surface);border:1px solid var(--line);border-radius:11px;margin-top:12px;padding:12px 0 }
+        #weatherCompare .readout>div { padding:0 17px;align-self:stretch;display:flex;flex-direction:column;align-items:flex-start;justify-content:center;min-width:0 }
+        #weatherCompare .readout>div+div { border-left:1px solid var(--line) }
+        #weatherCompare .read-label { color:var(--sub);font-size:.85rem;font-weight:580 }
+        #weatherCompare .read-val { font:730 1.32rem/1.45 var(--number);color:var(--ink);font-variant-numeric:tabular-nums;letter-spacing:-.025em;white-space:nowrap }
+        #weatherCompare .read-val small { font-size:.73em;margin-left:2px }
+        #weatherCompare .read-old { color:var(--old) }
+        #weatherCompare .read-new { color:var(--today) }
+        #weatherCompare .hour-control { display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin-top:2px }
+        #weatherCompare .hour-control select { min-height:33px;color:var(--ink);font:700 1.02rem var(--number);padding-left:6px;padding-right:25px }
+        #weatherCompare .reset { min-height:33px;padding:2px 7px;color:var(--sub);font-size:.8rem }
+        #weatherCompare .chart-foot { font-size:.85rem;color:var(--muted);margin-top:9px }
+        #weatherCompare .hour-scroll { overflow:auto;max-height:352px;border:1px solid var(--line);border-radius:9px;margin:8px 0 0 }
+        #weatherCompare .hour-table { font-size:.92rem;text-align:right }
+        #weatherCompare .hour-table th, #weatherCompare .hour-table td { padding:8px 14px;white-space:nowrap }
+        #weatherCompare .hour-table thead th { position:sticky;top:0;background:var(--surface);z-index:1 }
+        #weatherCompare .hour-table :is(th,td):first-child { text-align:left }
+        #weatherCompare .hour-table .ref-row { background:var(--today-soft) }
+        #weatherCompare .hour-table .selected-row th:first-child { box-shadow:inset 3px 0 0 var(--today) }
+        #weatherCompare .hour-table tbody th { font-weight:630 }
+        #weatherCompare .hour-table .small-tag { font-size:.78rem;color:var(--sub);font-weight:500;margin-left:6px }
+        #weatherCompare .hour-table .new-cell, #weatherCompare .data-table td:nth-child(3) { color:var(--today);font-weight:710 }
+        #weatherCompare .period-section { margin-top:25px }
+        #weatherCompare .section-top { margin:0 1px 11px }
+        #weatherCompare .section-top h3 { font-size:1.32rem }
+        #weatherCompare .period-grid { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:12px }
+        #weatherCompare .period { padding:17px 18px 15px }
+        #weatherCompare .period-heading { justify-content:space-between;align-items:baseline;gap:6px;flex-wrap:wrap }
+        #weatherCompare .period-heading h4 { font-size:1.04rem }
+        #weatherCompare .period-heading h4 span { margin-right:5px }
+        #weatherCompare .period-heading .note { font:550 .84rem var(--number);color:var(--muted) }
+        #weatherCompare .period .two-temps { margin:11px 0 5px;font:710 1.27rem/1.3 var(--number);letter-spacing:-.025em }
+        #weatherCompare .two-temps .arrow { font-weight:420;color:var(--muted);padding:0 5px }
+        #weatherCompare .period-delta { font-size:.9rem;font-weight:690;color:var(--sub) }
+        #weatherCompare .period-delta.down { color:var(--fall) }
+        #weatherCompare .period-delta.up { color:var(--rise) }
+        #weatherCompare .period-small { margin-top:10px;padding-top:8px;border-top:1px solid var(--line);font-size:.82rem;color:var(--muted);line-height:1.7 }
+        #weatherCompare .details { margin-top:17px }
+        #weatherCompare .details-title { padding:18px 23px;font-size:1.15rem;font-weight:740 }
+        #weatherCompare .detail-grid { border-top:1px solid var(--line);display:grid;grid-template-columns:1.2fr 1fr;gap:25px;padding:20px 23px 22px }
+        #weatherCompare .detail-grid h4 { font-size:1.04rem;margin-bottom:9px }
+        #weatherCompare .data-table { font-size:.91rem }
+        #weatherCompare .data-table :is(td,th) { text-align:right;padding:7px 2px 7px 6px }
+        #weatherCompare .data-table :is(td,th):first-child { text-align:left;padding-left:0 }
+        #weatherCompare .data-table tbody th { font-weight:610 }
+        #weatherCompare .source-line { margin-top:14px;color:var(--sub);font-size:.88rem }
+        #weatherCompare .foot { padding:20px 1px 35px;font-size:.84rem;line-height:1.7 }
+        #weatherCompare .foot p+p { margin-top:3px }
+        #weatherCompare .empty { padding:35px;text-align:center }
+        #weatherCompare .empty p { margin-top:8px }
+        #weatherCompare .sr { position:absolute;width:1px;height:1px;padding:0;margin:-1px;overflow:hidden;clip-path:inset(50%);white-space:nowrap;border:0 }
+        @media(min-width:1280px) {
+            #weatherCompare .plot { height:235px }
+        }
+        @media(max-width:980px) {
+            #weatherCompare .top-grid { grid-template-columns:1.13fr 1fr;gap:12px }
+            #weatherCompare .hero { padding:22px }
+            #weatherCompare .brief { padding:20px 17px 14px }
+            #weatherCompare .brief-table .emoji { width:1.5em }
+            #weatherCompare .chart-card { padding:21px }
+            #weatherCompare .period { padding:15px 13px }
+            #weatherCompare .period-grid { gap:8px }
+            #weatherCompare .day+.day { padding-left:15px }
+        }
+        @media(max-width:800px) {
+            #weatherCompare .top-grid { grid-template-columns:1fr }
+            #weatherCompare .hero { padding:23px 25px }
+            #weatherCompare .day-pair { margin-top:18px }
+            #weatherCompare .brief { padding:17px 22px 12px }
+            #weatherCompare .brief-table { margin-top:9px }
+            #weatherCompare .brief-table th, #weatherCompare .brief-table td { padding-block:6px }
+            #weatherCompare .brief-table thead th { padding-top:0 }
+            #weatherCompare .chart-tools { align-items:flex-start }
+            #weatherCompare .period-grid { grid-template-columns:repeat(2,minmax(0,1fr)) }
+            #weatherCompare .detail-grid { grid-template-columns:1fr 1fr;gap:16px }
+            #weatherCompare .readout>div { padding:0 12px }
+        }
+        @media(max-width:620px) {
+            #weatherCompare .context { padding:14px 1px 10px;gap:4px 12px }
+            #weatherCompare .context>div { font-size:.82rem }
+            #weatherCompare .tools { gap:5px }
+            #weatherCompare .btn { min-height:38px;padding:.35rem .65rem }
+            #weatherCompare .icon-btn { width:38px;padding:0 }
+            #weatherCompare .hero { padding:21px 19px 19px }
+            #weatherCompare .hero h3 { font-size:1.82rem }
+            #weatherCompare .hero-sub { font-size:.94rem }
+            #weatherCompare .temp-num { font-size:2.15rem }
+            #weatherCompare .day+.day { padding-left:14px }
+            #weatherCompare .day { padding-right:8px }
+            #weatherCompare .temp-row { gap:3px 7px }
+            #weatherCompare .day-pair { gap:0 }
+            #weatherCompare .hero-date { gap:4px }
+            #weatherCompare .hero-date time { font-size:.77rem }
+            #weatherCompare .brief { padding:17px 16px 12px }
+            #weatherCompare .brief-table tbody td { font-size:.97rem }
+            #weatherCompare .chart-card { padding:17px 14px 15px }
+            #weatherCompare .chart-top h3 { font-size:1.25rem }
+            #weatherCompare .chart-tools { margin:12px 0 9px;gap:9px }
+            #weatherCompare .metric { padding:4px 9px }
+            #weatherCompare .metric-picks { display:grid;grid-template-columns:repeat(4,minmax(0,1fr));width:100%;gap:5px }
+            #weatherCompare .metric-picks .choose-wrap { grid-column:span 2;min-width:0 }
+            #weatherCompare .metric-picks .choose-wrap select { width:100%;min-width:0 }
+            #weatherCompare .legend { gap:6px 13px }
+            #weatherCompare .chart-caption { font-size:.81rem;row-gap:3px }
+            #weatherCompare .plot { height:193px }
+            #weatherCompare .readout { grid-template-columns:repeat(3,minmax(0,1fr));padding:0 }
+            #weatherCompare .readout>div { padding:8px 10px }
+            #weatherCompare .readout>.read-time { grid-column:1/-1;display:flex;flex-direction:row;justify-content:space-between;align-items:center;gap:6px;border-bottom:1px solid var(--line);padding:6px 10px }
+            #weatherCompare .readout>div:nth-child(2) { border-left:0 }
+            #weatherCompare .read-val { font-size:1.14rem }
+            #weatherCompare .read-label { font-size:.81rem }
+            #weatherCompare .hour-control { margin:0 }
+            #weatherCompare .detail-grid { grid-template-columns:1fr;padding:16px }
+            #weatherCompare .details-title { padding:15px 16px }
+            #weatherCompare .hour-table th, #weatherCompare .hour-table td { padding:8px }
+            #weatherCompare .section-top { gap:3px 10px }
+            #weatherCompare .period-section { margin-top:20px }
+            #weatherCompare .foot { padding-top:15px }
+        }
+        @media(max-width:390px) {
+            #weatherCompare .hero { padding:18px 15px }
+            #weatherCompare .hero h3 { font-size:1.68rem }
+            #weatherCompare .brief { padding:15px 11px 10px }
+            #weatherCompare .chart-card { padding:15px 11px }
+            #weatherCompare .metric { padding:4px 7px }
+            #weatherCompare .choose-wrap select { padding-left:7px;padding-right:22px }
+            #weatherCompare .choose-wrap::after { right:9px }
+            #weatherCompare .period { padding:12px 10px }
+            #weatherCompare .period .two-temps { font-size:1.05rem }
+            #weatherCompare .brief-table .emoji { width:1.4em }
+            #weatherCompare .day+.day { padding-left:10px }
+            #weatherCompare .readout>div { padding:7px }
+            #weatherCompare .hour-table .small-tag { display:block;margin:0 }
+            #weatherCompare .temp-num { font-size:1.95rem }
+        }
+        @media(max-width:455px) {
+            #weatherCompare .metric-picks { display:grid;grid-template-columns:repeat(2,minmax(0,1fr));width:100% }
+            #weatherCompare .metric-picks .choose-wrap { grid-column:1/-1 }
+            #weatherCompare .metric-picks .choose-wrap select { width:100% }
+            #weatherCompare .metric-picks .metric, #weatherCompare .metric-picks select { min-height:37px }
+        }
+        @media(prefers-reduced-motion:reduce) {
+            #weatherCompare *, #weatherCompare *::before, #weatherCompare *::after { scroll-behavior:auto!important;animation:none!important }
+        }
+        @media(forced-colors:active) {
+            #weatherCompare .swatch, #weatherCompare .plot .old-line, #weatherCompare .plot .new-line, #weatherCompare .plot .ref-line, #weatherCompare .plot .cursor-line { forced-color-adjust:none }
+            #weatherCompare .metric[aria-pressed="true"], #weatherCompare .mode-btn[aria-pressed="true"] { outline:2px solid Highlight }
+            #weatherCompare .hero { border:1px solid CanvasText }
+        }
+        #weatherCompare {
+            min-width:0; margin:0 0 calc(var(--spacing-unit) * 3); padding:clamp(16px,2vw,28px);
+            border:1px solid var(--border-color); border-radius:16px; background:var(--card);
+            box-shadow:0 6px 20px var(--shadow-color); color:var(--ink);
+            font:1rem/1.55 var(--body); word-break:keep-all; overflow-wrap:anywhere;
+        }
+        #weatherCompare[hidden] { display:none; }
+        #weatherCompare .compare-heading {
+            display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:10px 16px;
+        }
+        #weatherCompare .compare-heading h2 {
+            margin:0; font-size:clamp(1.35rem,2.1vw,1.7rem); line-height:1.3; color:var(--primary-text-color);
+        }
+        #weatherCompare .context { padding-top:12px; }
+        #weatherCompare .foot { padding-bottom:0; }
+        #weatherCompare .table-wrap, #weatherCompare .detail-grid > div { min-width:0; overflow-x:auto; }
+        #weatherCompare .table-wrap table { margin-top:8px; }
+        #weatherCompare .hour-table .selected-row { background:var(--surface); }
+        #weatherCompare .hour-table .ref-row { background:var(--today-soft); }
+        @media (max-width:620px) {
+            #weatherCompare { padding:clamp(10px,3vw,16px); }
+            #weatherCompare .compare-heading { align-items:center; }
+            #weatherCompare .chart-tools { flex-direction:column; }
+        }
+        @media (max-width:390px) {
+            #weatherCompare .period-grid { grid-template-columns:1fr; }
+            #weatherCompare .brief-table tbody th, #weatherCompare .brief-table tbody td, #weatherCompare .change { font-size:.8rem; }
+            #weatherCompare .read-val { font-size:1rem; white-space:normal; }
+        }
+
     </style>
 </head>
 <body>
@@ -2309,6 +2615,56 @@
                 </section>
             </div>
         </div>
+
+        <section id="weatherCompare" aria-labelledby="wc-title" hidden>
+            <div class="compare-heading">
+              <h2 id="wc-title">어제 날씨와 오늘 날씨 비교</h2>
+              <div class="tools"><button class="btn icon-btn" id="wc-theme" type="button" aria-label="어두운 화면으로 전환" title="어두운 화면으로 전환"><span class="glyph" aria-hidden="true">☾</span></button><button class="btn" id="wc-refresh" type="button"><span class="refresh-glyph" aria-hidden="true">↻</span>새로고침</button></div>
+            </div>
+            <div class="context">
+                <div class="where"><span id="wc-dateLine">현지 시각</span></div>
+                <div class="status-line"><span class="status" id="wc-status" role="status" data-kind="busy">불러오는 중</span><span class="stamp" id="wc-stamp"></span></div>
+              </div>
+              <p class="alert" id="wc-alert" role="status" hidden></p>
+              <section class="card empty" id="wc-empty"><h3 id="wc-emptyTitle">설정 위치의 날씨를 불러오는 중입니다</h3><p id="wc-emptyText">두 날의 같은 시간대를 맞추고 있습니다.</p></section>
+              <div id="wc-dashboard" hidden>
+                <div class="top-grid">
+                  <section class="hero" aria-labelledby="wc-headline">
+                    <div><div class="hero-meta"><span id="wc-heroBasis">같은 시각 기온 비교</span><span class="time-badge" id="wc-refHour"></span></div>
+                    <h3 id="wc-headline"></h3><p class="hero-sub" id="wc-feelSentence"></p></div>
+                    <div class="day-pair" id="wc-dayPair"></div>
+                  </section>
+                  <section class="card brief" aria-labelledby="wc-briefTitle">
+                    <div class="card-heading"><h3 id="wc-briefTitle" class="section-title">하루 요약</h3><span class="note" id="wc-briefNote">남은 시간 예보 포함</span></div>
+                    <div class="table-wrap"><table class="brief-table"><caption class="sr">하루 최고·최저기온, 강수량, 최대풍속 비교</caption><thead><tr><th scope="col">항목</th><th scope="col" data-day="past">어제</th><th scope="col" data-day="recent">오늘</th><th scope="col">차이</th></tr></thead><tbody id="wc-briefRows"></tbody></table></div>
+                  </section>
+                </div>
+                <section class="card chart-card" aria-labelledby="wc-chartTitle">
+                  <div class="chart-top"><h3 id="wc-chartTitle">시간별 비교</h3><div class="segmented" role="group" aria-label="표시 방식">
+                    <button class="mode-btn" id="wc-graphMode" type="button" aria-pressed="true" aria-controls="wc-graphView"><svg aria-hidden="true" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M2 2v13h14M4 11l4-4 3 2 4-6"/></svg>그래프</button>
+                    <button class="mode-btn" id="wc-tableMode" type="button" aria-pressed="false" aria-controls="wc-tableView"><svg aria-hidden="true" viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="2" y="3" width="14" height="12" rx="1.5"/><path d="M2 7h14M2 11h14M7 3v12"/></svg>표</button>
+                  </div></div>
+                  <div class="chart-tools"><div class="metric-picks" id="wc-metricPicks" role="group" aria-label="비교할 날씨 항목"></div>
+                    <div class="legend" id="wc-legend"><span class="key"><i class="swatch prev"></i><span data-day="past">어제</span></span><span class="key"><i class="swatch"></i><span data-day="recent">오늘</span></span><span class="key" id="wc-zoneKey"><i class="swatch zone"></i><span id="wc-zoneText">오늘 남은 예보</span></span></div>
+                  </div>
+                  <div class="chart-caption"><span class="axis-title" id="wc-axisTitle"></span><span id="wc-chartContext"></span></div>
+                  <div id="wc-graphView"><figure><div class="plot" id="wc-plot" tabindex="0" role="slider" aria-label="그래프 비교 시각" aria-valuemin="0" aria-valuemax="23" aria-valuenow="0" aria-describedby="wc-chartHelp"></div></figure></div>
+                  <div id="wc-tableView" hidden><div class="hour-scroll" id="wc-hourScroll" tabindex="0" role="region" aria-label="시간별 비교표"><table class="hour-table"><caption class="sr" id="wc-tableCaption">시간별 수치</caption><thead><tr><th scope="col">시각</th><th scope="col" data-day="past">어제</th><th scope="col" data-day="recent">오늘</th><th scope="col">차이</th></tr></thead><tbody id="wc-hourRows"></tbody></table></div></div>
+                  <div class="readout">
+                    <div class="read-time"><label for="wc-hourPick" class="read-label">비교할 시각</label><div class="hour-control"><span class="choose-wrap"><select id="wc-hourPick"></select></span><button type="button" class="reset" id="wc-refButton">현재 시각</button></div></div>
+                    <div><span class="read-label" data-day="past">어제</span><strong class="read-val read-old" id="wc-readPast"></strong></div>
+                    <div><span class="read-label" data-day="recent">오늘</span><strong class="read-val read-new" id="wc-readRecent"></strong></div>
+                    <div><span class="read-label">차이</span><strong class="read-val" id="wc-readDiff"></strong></div>
+                  </div><p class="chart-foot" id="wc-chartHelp"></p>
+                </section>
+                <section class="period-section" aria-labelledby="wc-periodTitle"><div class="section-top"><h3 id="wc-periodTitle">시간대별 체감온도</h3><p class="note" id="wc-periodNote"></p></div><div class="period-grid" id="wc-periodGrid"></div></section>
+                <section class="card details" id="wc-details" aria-labelledby="wc-detailsTitle"><h3 id="wc-detailsTitle" class="details-title">하루 상세 수치와 해 뜨고 지는 시각</h3><div class="detail-grid">
+                  <div><h4>하루 상세 수치</h4><div id="wc-detailTable"></div></div>
+                  <div><h4>🌅 일출과 일몰</h4><div id="wc-sunTable"></div><p class="source-line" id="wc-latestModel"></p></div>
+                </div></section>
+              </div>
+              <footer class="foot"><p><span id="wc-zone">설정 위치의 현지 시각</span> · 화면을 보는 동안 15분마다 자동 갱신</p><p>어제는 보관된 기상모델 값이며 오늘은 모델 추정과 예보를 사용합니다.</p></footer>
+        </section>
 
         <section class="outfit-weather-section" id="outfitWeatherSection" aria-label="오늘의 옷차림 추천">
             <article class="outfit-feature-card outfit-closet-card" aria-labelledby="outfitClosetTitle">
