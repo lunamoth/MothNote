@@ -89,7 +89,7 @@ const DASHBOARD_WEATHER_LAST_KNOWN_WARNING_MS = 12 * 60 * 60 * 1000;
 const DASHBOARD_WEATHER_REQUEST_TIMEOUT_MS = 15 * 1000;
 
 const toFiniteDashboardWeatherNumber = value => {
-    if (value === null || value === undefined) return null;
+    if (typeof value !== 'number' && typeof value !== 'string') return null;
     if (typeof value === 'string' && value.trim() === '') return null;
     const parsed = Number(value);
     return Number.isFinite(parsed) ? parsed : null;

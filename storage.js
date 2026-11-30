@@ -3323,6 +3323,7 @@ const restoreImportBackupPayload = async (backupPayload) => {
     // 이를 새 형식으로 해석하면 appState와 로컬 설정을 모두 삭제하게 되므로,
     // 원본 상태만 복원하고 당시 백업 대상이 아니었던 로컬 데이터는 유지합니다.
     const isLegacyRawAppStateBackup = Array.isArray(backupPayload.folders)
+        && !Object.prototype.hasOwnProperty.call(backupPayload, 'backupFormatVersion')
         && !Object.prototype.hasOwnProperty.call(backupPayload, 'appState')
         && !Object.prototype.hasOwnProperty.call(backupPayload, 'hadAppState');
     if (isLegacyRawAppStateBackup) {
@@ -3410,6 +3411,16 @@ const restoreImportBackupPayload = async (backupPayload) => {
         ['dietChallengeData', DIET_CHALLENGE_DATA_KEY],
         ['dietChallengeSettings', DIET_CHALLENGE_SETTINGS_KEY]
     ];
+
+    // 최신 백업은 캡처한 모든 필드를 명시합니다. null은 정상 스냅샷이지만
+    // 누락은 부분 손상으로 간주해야 합니다. 쓰기 전에 전체를 검증합니다.
+    if (isRawSnapshotBackup) {
+        const requiredFields = ['hadAppState', 'appState', 'appStateSnapshotJson',
+            ...localStorageBackupFields.map(([propertyName]) => propertyName)];
+        if (requiredFields.some(propertyName => !hasBackupField(propertyName))) {
+            throw new Error('가져오기 백업에 필수 스냅샷 항목이 누락되었습니다.');
+        }
+    }
 
     // 모든 보조 스냅샷도 쓰기 전에 검증합니다. 내부 백업은 문자열 또는 null만
     // 기록하므로 다른 형식은 손상으로 간주하고, 부분 복원 대신 다음 재시도를 위해 중단합니다.
