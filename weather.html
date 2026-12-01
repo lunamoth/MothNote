@@ -2151,7 +2151,63 @@
             .mw-details { grid-template-columns: 1fr; }
         }
 
-        /* 어제와 오늘 날씨 비교 */
+        /* 날씨 비교 및 CSS 옷장 공통 탭 */
+        .weather-period-tabs {
+            display: grid;
+            grid-template-columns: repeat(2, minmax(0, 1fr));
+            gap: 6px;
+            padding: 5px;
+            border: 1px solid var(--border-color);
+            border-radius: 12px;
+            background: var(--bg-color);
+            margin: 16px 0 0;
+        }
+        .weather-period-tabs.outfit-period-tabs {
+            grid-template-columns: repeat(3, minmax(0, 1fr));
+            margin: 0 0 16px;
+        }
+        .weather-period-tabs .weather-period-tab {
+            min-width: 0;
+            min-height: 44px;
+            padding: 9px 8px;
+            border: 1px solid transparent;
+            border-radius: 8px;
+            font: inherit;
+            font-weight: 650;
+            line-height: 1.4;
+            color: var(--secondary-text-color);
+            background: transparent;
+            cursor: pointer;
+            word-break: keep-all;
+            overflow-wrap: anywhere;
+        }
+        .weather-period-tabs .weather-period-tab:hover {
+            background: var(--card-bg-color);
+            color: var(--primary-text-color);
+        }
+        .weather-period-tabs .weather-period-tab[aria-selected="true"] {
+            background: var(--card-bg-color);
+            border-color: var(--accent-color);
+            color: var(--primary-text-color);
+            box-shadow: 0 2px 7px var(--shadow-color);
+            font-weight: 750;
+        }
+        .weather-period-tabs .weather-period-tab:focus-visible {
+            outline: 2px solid var(--accent-color);
+            outline-offset: 2px;
+        }
+        .outfit-period-caption {
+            color: var(--secondary-text-color);
+            font-size: .88em;
+            line-height: 1.55;
+            margin: 0 0 16px;
+            word-break: keep-all;
+        }
+        #outfitClosetPanel { min-width: 0; }
+        @media (max-width: 480px) {
+            .weather-period-tabs .weather-period-tab { font-size: .9rem; padding: 8px 5px; }
+        }
+        /* 날짜별 날씨 비교 */
         #weatherCompare { color-scheme: light;
             --card:var(--card-bg-color); --surface:#f1f5f6; --hover:#e7eff0;
             --ink:#172e38; --sub:#455e68; --muted:#596e77; --line:#d7e1e4;
@@ -2618,9 +2674,14 @@
 
         <section id="weatherCompare" aria-labelledby="wc-title" hidden>
             <div class="compare-heading">
-              <h2 id="wc-title">어제 날씨와 오늘 날씨 비교</h2>
+              <h2 id="wc-title">날씨 비교</h2>
               <div class="tools"><button class="btn icon-btn" id="wc-theme" type="button" aria-label="어두운 화면으로 전환" title="어두운 화면으로 전환"><span class="glyph" aria-hidden="true">☾</span></button><button class="btn" id="wc-refresh" type="button"><span class="refresh-glyph" aria-hidden="true">↻</span>새로고침</button></div>
             </div>
+            <div class="weather-period-tabs" id="wc-tabs" role="tablist" aria-label="날씨 비교 날짜">
+                <button class="weather-period-tab" id="wc-tab-yesterdayToday" type="button" role="tab" data-period="yesterdayToday" aria-selected="true" aria-controls="wc-panel" tabindex="0">어제 날씨와 오늘 날씨 비교</button>
+                <button class="weather-period-tab" id="wc-tab-todayTomorrow" type="button" role="tab" data-period="todayTomorrow" aria-selected="false" aria-controls="wc-panel" tabindex="-1">오늘 날씨와 내일 날씨 비교</button>
+            </div>
+            <div id="wc-panel" role="tabpanel" aria-labelledby="wc-tab-yesterdayToday" tabindex="0">
             <div class="context">
                 <div class="where"><span id="wc-dateLine">현지 시각</span></div>
                 <div class="status-line"><span class="status" id="wc-status" role="status" data-kind="busy">불러오는 중</span><span class="stamp" id="wc-stamp"></span></div>
@@ -2663,10 +2724,11 @@
                   <div><h4>🌅 일출과 일몰</h4><div id="wc-sunTable"></div><p class="source-line" id="wc-latestModel"></p></div>
                 </div></section>
               </div>
-              <footer class="foot"><p><span id="wc-zone">설정 위치의 현지 시각</span> · 화면을 보는 동안 15분마다 자동 갱신</p><p>어제는 보관된 기상모델 값이며 오늘은 모델 추정과 예보를 사용합니다.</p></footer>
+              <footer class="foot"><p><span id="wc-zone">설정 위치의 현지 시각</span> · 화면을 보는 동안 15분마다 자동 갱신</p><p id="wc-sourceNote">어제는 보관된 기상모델 값이며 오늘은 모델 추정과 예보를 사용합니다.</p></footer>
+            </div>
         </section>
 
-        <section class="outfit-weather-section" id="outfitWeatherSection" aria-label="오늘의 옷차림 추천">
+        <section class="outfit-weather-section" id="outfitWeatherSection" aria-label="현재·오늘·내일 옷차림 추천">
             <article class="outfit-feature-card outfit-closet-card" aria-labelledby="outfitClosetTitle">
                 <div class="outfit-section-head">
                     <div>
@@ -2675,16 +2737,24 @@
                     </div>
                     <span class="outfit-pill" id="outfitPieceCount">👚 0개</span>
                 </div>
-                <div class="closet-grid" id="outfitClosetGrid" aria-live="polite">
-                    <div class="empty-closet">날씨 분석이 끝나면 추천 의류가 나타납니다. 🧦</div>
+                <div class="weather-period-tabs outfit-period-tabs" id="outfitTabs" role="tablist" aria-label="옷차림 추천 날짜">
+                    <button class="weather-period-tab" id="outfit-tab-current" type="button" role="tab" data-period="current" aria-selected="true" aria-controls="outfitClosetPanel outfitRecommendCard" tabindex="0">현재</button>
+                    <button class="weather-period-tab" id="outfit-tab-today" type="button" role="tab" data-period="today" aria-selected="false" aria-controls="outfitClosetPanel outfitRecommendCard" tabindex="-1">오늘</button>
+                    <button class="weather-period-tab" id="outfit-tab-tomorrow" type="button" role="tab" data-period="tomorrow" aria-selected="false" aria-controls="outfitClosetPanel outfitRecommendCard" tabindex="-1">내일</button>
+                </div>
+                <div id="outfitClosetPanel" role="tabpanel" aria-labelledby="outfit-tab-current" tabindex="0">
+                    <p class="outfit-period-caption" id="outfitPeriodCaption" aria-live="polite">현재 기온과 체감온도를 기준으로 추천합니다.</p>
+                    <div class="closet-grid" id="outfitClosetGrid" aria-live="polite">
+                        <div class="empty-closet">날씨 분석이 끝나면 추천 의류가 나타납니다. 🧦</div>
+                    </div>
                 </div>
             </article>
 
-            <article class="outfit-feature-card outfit-recommend-card" aria-labelledby="outfitRecommendTitle">
+            <article class="outfit-feature-card outfit-recommend-card" id="outfitRecommendCard" aria-labelledby="outfitRecommendTitle">
                 <div class="outfit-section-head">
                     <div>
                         <h2 id="outfitRecommendTitle">🎯 추천 옷차림</h2>
-                        <p>기준은 체감 온도 중심, 실제 기온 보조입니다.</p>
+                        <p id="outfitRecommendBasis">기준은 체감 온도 중심, 실제 기온 보조입니다.</p>
                     </div>
                     <span class="outfit-pill" id="outfitBasisPill">🌡️ 체감 기준</span>
                 </div>

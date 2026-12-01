@@ -420,6 +420,35 @@
     const OUTFIT_SUNNY_CODES = new Set([0, 1]);
 
     // --- UTILITY FUNCTIONS ---
+    // 두 날짜 선택 영역은 동일한 탭 접근성/키보드 동작을 사용합니다.
+    function bindWeatherPeriodTabs(tabList, panel, onSelect) {
+        if (!tabList || !panel) return;
+        const tabs = [...tabList.querySelectorAll('[role="tab"]')];
+        const select = tab => {
+            if (!tab || tab.getAttribute('aria-selected') === 'true') return;
+            for (const other of tabs) {
+                other.setAttribute('aria-selected', String(other === tab));
+                other.tabIndex = other === tab ? 0 : -1;
+            }
+            panel.setAttribute('aria-labelledby', tab.id);
+            onSelect(tab.dataset.period);
+        };
+        tabs.forEach((tab, index) => {
+            tab.addEventListener('click', () => select(tab));
+            tab.addEventListener('keydown', event => {
+                let next;
+                if (event.key === 'ArrowRight') next = (index + 1) % tabs.length;
+                else if (event.key === 'ArrowLeft') next = (index + tabs.length - 1) % tabs.length;
+                else if (event.key === 'Home') next = 0;
+                else if (event.key === 'End') next = tabs.length - 1;
+                else return;
+                event.preventDefault();
+                tabs[next].focus();
+                select(tabs[next]);
+            });
+        });
+    }
+
     function getWeatherDetails(wmoCode, isDay = true) {
         const normalizedCode = toFiniteNumber(wmoCode);
         if (normalizedCode === null) {
@@ -644,6 +673,89 @@
         };
     }
 
+    // 날짜별 추천은 현재 스냅샷과 분리합니다. Open-Meteo의 ISO 시각은
+    // 설정 위치의 현지 날짜이므로 PC 시간대나 자정 경계에 좌우되지 않습니다.
+    function buildDailyOutfitSnapshot(date, periodLabel, hourly, dailyData) {
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(date ?? '')) return null;
+        const dayIndex = dailyData?.time?.indexOf(date) ?? -1;
+        const start = Date.parse(date + 'T00:00:00Z');
+        if (!Number.isFinite(start)) return null;
+        const end = start + 86400000;
+        const points = [], intervals = [], outdoors = [];
+        for (const [index, time] of (hourly?.time ?? []).entries()) {
+            const stamp = parseWeatherWallTime(time);
+            if (stamp >= start && stamp < end) {
+                points.push(index);
+                const hour = new Date(stamp).getUTCHours();
+                if (hour >= 6 && hour < 23) outdoors.push(index);
+            }
+            // 누적값·최댓값은 해당 시각으로 끝나는 직전 1시간에 해당합니다.
+            if (stamp > start && stamp <= end) intervals.push(index);
+        }
+        const val = field => toFiniteNumber(dailyData?.[field]?.[dayIndex]);
+        const values = (field, indices = points) => indices
+            .map(index => toFiniteNumber(hourly?.[field]?.[index]))
+            .filter(value => value !== null);
+        const mean = data => data.length ? data.reduce((a,b) => a+b,0) / data.length : null;
+        const min = data => data.length ? Math.min(...data) : null;
+        const max = data => data.length ? Math.max(...data) : null;
+        const sum = data => data.length ? data.reduce((a,b) => a+b,0) : null;
+        const extreme = (dailyField, hourlyField, reducer, indices = points) =>
+            reducer([val(dailyField), ...values(hourlyField, indices)].filter(value => value !== null));
+        const midpoint = (low, high) => low !== null && high !== null && high >= low ? (low + high) / 2 : null;
+        // 06~22시의 평균에 하위 25% 시각의 기온을 40% 섞어 다소 서늘한 시간에도 대응.
+        const representative = data => {
+            if (data.length < 8) return null;
+            const ordered = [...data].sort((a,b) => a-b);
+            const q25 = ordered[Math.floor((ordered.length - 1) * .25)];
+            return mean(data) * .6 + q25 * .4;
+        };
+        const high = extreme('temperature_2m_max', 'temperature_2m', max);
+        const low = extreme('temperature_2m_min', 'temperature_2m', min);
+        const feelHigh = extreme('apparent_temperature_max', 'apparent_temperature', max);
+        const feelLow = extreme('apparent_temperature_min', 'apparent_temperature', min);
+        const outdoorTemps = values('temperature_2m', outdoors);
+        const outdoorFeels = values('apparent_temperature', outdoors);
+        const repTemp = representative(outdoorTemps);
+        const repFeels = representative(outdoorFeels);
+        const fallbackTemperature = (low, high, dailyMinField, dailyMaxField, field) => {
+            const hasDailyRange = val(dailyMinField) !== null && val(dailyMaxField) !== null;
+            return hasDailyRange || values(field).length >= 8 ? midpoint(low, high) : null;
+        };
+        const temp = repTemp ?? fallbackTemperature(low, high, 'temperature_2m_min', 'temperature_2m_max', 'temperature_2m');
+        const feels = repFeels ?? fallbackTemperature(feelLow, feelHigh, 'apparent_temperature_min', 'apparent_temperature_max', 'apparent_temperature');
+        if (temp === null && feels === null) return null;
+        const code = val('weather_code');
+        const codes = [...new Set([code, ...values('weather_code')].filter(value => value !== null))];
+        const dayCodes = values('weather_code', points.filter(index => getHourlyValue(hourly, 'is_day', index) === 1));
+        return {
+            periodLabel, date,
+            temperature_2m: temp,
+            apparent_temperature: feels,
+            relative_humidity_2m: mean(values('relative_humidity_2m', outdoors)),
+            precipitation: val('precipitation_sum') ?? sum(values('precipitation', intervals)),
+            precipitation_probability: extreme('precipitation_probability_max', 'precipitation_probability', max, intervals),
+            snowfall: val('snowfall_sum') ?? sum(values('snowfall', intervals)),
+            weather_code: code,
+            codes, sunny: dayCodes.some(value => OUTFIT_SUNNY_CODES.has(value)),
+            cloud_cover: mean(values('cloud_cover', outdoors)),
+            wind_speed_10m: extreme('wind_speed_10m_max', 'wind_speed_10m', max),
+            wind_gusts_10m: extreme('wind_gusts_10m_max', 'wind_gusts_10m', max, intervals),
+            is_day: 1,
+            uv_index: extreme('uv_index_max', 'uv_index', max),
+            daily_high: high, daily_low: low, feelHigh, feelLow,
+            sampleNote: repTemp !== null && repFeels !== null
+                ? '06~22시 평균과 서늘한 시간대(하위 25%)를 반영'
+                : '일부 시간별 자료 부족 · 일 최고·최저값 또는 실제 기온 보조',
+            partial: outdoorTemps.length < 17 || outdoorFeels.length < 17
+                || (val('precipitation_sum') === null && values('precipitation', intervals).length < 24)
+                || (val('precipitation_probability_max') === null && values('precipitation_probability', intervals).length < 24)
+                || (val('wind_gusts_10m_max') === null && values('wind_gusts_10m', intervals).length < 24)
+                || (val('wind_speed_10m_max') === null && values('wind_speed_10m').length < 24)
+                || (val('uv_index_max') === null && values('uv_index').length < 24)
+        };
+    }
+
     function makeOutfitRecommendation(weather) {
         const temp = toFiniteNumber(weather.temperature_2m);
         const feels = toFiniteNumber(weather.apparent_temperature) ?? temp;
@@ -653,7 +765,12 @@
         const snowfall = toFiniteNumber(weather.snowfall) ?? 0;
         const wind = toFiniteNumber(weather.wind_speed_10m) ?? 0;
         const gust = toFiniteNumber(weather.max_wind_gust_24h ?? weather.wind_gusts_10m) ?? wind;
-        const code = Number(weather.weather_code);
+        const code = toFiniteNumber(weather.weather_code);
+        const period = weather.periodLabel;
+        const codes = Array.isArray(weather.codes) ? weather.codes : [code];
+        const wetCode = codes.find(value => WET_WEATHER_CODES.has(value));
+        const snowCode = codes.find(value => SNOW_WEATHER_CODES.has(value));
+        const thunderCode = codes.find(value => THUNDERSTORM_CODES.has(value));
         const cloud = toFiniteNumber(weather.cloud_cover) ?? 0;
         const uv = toFiniteNumber(weather.uv_index);
         const isDay = Number(weather.is_day ?? 1);
@@ -665,25 +782,61 @@
         const pieces = [...band.pieces];
         const advice = [...band.advice];
         const tips = [...band.tips];
-        const tags = [`🌡️ 체감 ${formatNumber(feels, 1, '--')}°C`, `🧮 추천 기준 ${formatNumber(comfortTemp, 1, '--')}°C`];
+        const thermalTag = period
+            ? (toFiniteNumber(weather.apparent_temperature) !== null ? '활동 시간대 체감 기준' : '실제 기온 보조')
+            : '체감';
+        const tags = [`🌡️ ${thermalTag} ${formatNumber(feels, 1, '--')}°C`, `🧮 추천 기준 ${formatNumber(comfortTemp, 1, '--')}°C`];
 
-        const hasWetSignal = WET_WEATHER_CODES.has(code) || precipitation > 0 || precipitationProbability >= 55;
+        if (period) {
+            const useFeelRange = toFiniteNumber(weather.feelLow) !== null && toFiniteNumber(weather.feelHigh) !== null;
+            const outdoorCold = useFeelRange ? weather.feelLow : dailyLow;
+            const outdoorWarm = useFeelRange ? weather.feelHigh : dailyHigh;
+            const coldBand = outdoorCold === null ? band : getOutfitBaseBand(dailyLow ?? outdoorCold, outdoorCold).band;
+            // 기온 편차가 크면 기본 코디를 유지하면서 추운 시간용 보온품을 추가.
+            if (outdoorCold !== null && outdoorCold <= comfortTemp - 4 && coldBand.max < band.max) {
+                const warmerOuter = ['padding', 'coat', 'jacket', 'cardigan'].find(key => coldBand.pieces.includes(key));
+                if (warmerOuter) {
+                    // 겉옷은 여러 벌을 모두 착용하는 대신 더 보온성 높은 선택지로 교체.
+                    for (const outer of ['padding', 'coat', 'jacket', 'cardigan']) {
+                        const index = pieces.indexOf(outer);
+                        if (index >= 0) pieces.splice(index, 1);
+                    }
+                    pieces.push(warmerOuter);
+                }
+                for (const key of ['heattech', 'sweater', 'pants', 'scarf', 'gloves', 'socks', 'boots']) {
+                    if (coldBand.pieces.includes(key)) pieces.push(key);
+                }
+                advice.push(`아침·밤에는 ${formatWithUnit(outdoorCold, 1, '°C')}까지 서늘해질 수 있습니다. ${warmerOuter ? OUTFIT_GARMENTS[warmerOuter].label + ' 등' : '보온'}을 준비하고 따뜻할 때 벗기 쉽게 입으세요.`);
+                tags.push('🧥 추운 시간 대비');
+            }
+            if (outdoorWarm !== null && outdoorWarm >= comfortTemp + 5) {
+                const warmBand = getOutfitBaseBand(dailyHigh ?? outdoorWarm, outdoorWarm).band;
+                if (warmBand.pieces.includes('tshirt') && comfortTemp > 10) pieces.push('tshirt');
+                tips.push(`따뜻한 시간에는 ${formatWithUnit(outdoorWarm, 1, '°C')}까지 오를 수 있어 겉옷을 벗고 체온을 조절하세요.`);
+            }
+            if (outdoorCold !== null && outdoorWarm !== null) {
+                tags.push(`↕️ ${useFeelRange ? '체감' : '기온'} ${formatNumber(outdoorCold,1)}~${formatNumber(outdoorWarm,1)}°C`);
+            }
+            if (weather.partial) tips.push('일부 시간별 예보가 부족합니다. 외출 전 최신 예보를 다시 확인해 주세요.');
+        }
+
+        const hasWetSignal = wetCode !== undefined || precipitation > 0 || precipitationProbability >= 55;
         if (hasWetSignal) {
             pieces.push('umbrella', feels <= 20 ? 'raincoat' : 'cap');
-            const probabilityText = precipitationProbability > 0 ? `앞으로 24시간 최대 강수확률이 ${formatWithUnit(precipitationProbability, 0, '%')} 수준입니다.` : '강수 신호가 잡혀 있습니다.';
+            const probabilityText = precipitationProbability > 0 ? `${period ? period + ' 최대' : '앞으로 24시간 최대'} 강수확률이 ${formatWithUnit(precipitationProbability, 0, '%')} 수준입니다.` : '강수 신호가 잡혀 있습니다.';
             advice.push(`${probabilityText} 우산 또는 방수 겉옷을 챙기시는 편이 좋습니다.`);
             tips.push('젖으면 체감 온도가 더 낮아질 수 있으니 신발과 양말도 신경 써 주세요.');
             tags.push('☔ 강수 대비');
         }
 
-        if (SNOW_WEATHER_CODES.has(code) || snowfall > 0) {
+        if (snowCode !== undefined || snowfall > 0) {
             pieces.push('boots', 'gloves', 'scarf');
             advice.push('눈 신호가 있어 미끄럼 적고 물이 덜 스며드는 신발을 추천합니다.');
             tips.push('눈이 녹은 길에서는 발이 젖기 쉬우니 방수 신발이나 여분 양말을 고려하세요.');
             tags.push('❄️ 눈 대비');
         }
 
-        if (THUNDERSTORM_CODES.has(code)) {
+        if (thunderCode !== undefined) {
             advice.push('뇌우가 잡힌 상태라면 우산만 믿기보다 가능한 실내 이동 동선을 우선해 주세요.');
             tips.push('강풍과 낙뢰 가능성이 있으면 넓게 열린 공간은 피하는 편이 안전합니다.');
             tags.push('⛈️ 뇌우 주의');
@@ -695,13 +848,23 @@
             tags.push('🌬️ 바람 조정');
         }
 
+        if (period && (wind >= 18 || gust >= 30) && feels > 22) {
+            tips.push('바람이 강한 시간에는 너무 헐렁한 옷이나 모자에 주의하고, 이동 전 돌풍 예보를 확인해 주세요.');
+            tags.push('🌬️ 강풍 대비');
+        }
+        if (period && gust >= 50) {
+            tips.push('강한 돌풍이 예상됩니다. 우산이 뒤집힐 수 있으므로 방수 겉옷을 우선하고 실외 이동을 줄여 주세요.');
+            tags.push('💨 강한 돌풍');
+        }
         if (humidity >= 80 && feels >= 23) {
             advice.push('습도가 높아 끈적하게 느껴질 수 있으니 몸에 붙지 않는 통풍 좋은 옷을 고르세요.');
             tips.push('땀이 잘 마르는 소재와 여유 있는 핏이 쾌적합니다.');
             tags.push('💧 습도 높음');
         }
 
-        if (isDay && (OUTFIT_SUNNY_CODES.has(code) || (uv !== null && uv >= 6)) && (cloud <= 55 || uv >= 6) && feels >= 20) {
+        if (isDay && (period
+            ? (uv !== null && uv >= 6) || (weather.sunny && feels >= 20 && cloud <= 55)
+            : (OUTFIT_SUNNY_CODES.has(code) || (uv !== null && uv >= 6)) && (cloud <= 55 || uv >= 6) && feels >= 20)) {
             pieces.push('cap', 'sunglasses');
             advice.push('햇빛이나 자외선이 강하게 느껴질 수 있어 모자나 선글라스를 챙기면 좋습니다.');
             tips.push('낮 시간대 야외 이동이 길면 그늘 휴식과 물을 함께 챙기세요.');
@@ -715,23 +878,28 @@
 
         if (dailyRange !== null && dailyRange >= 10) {
             pieces.push(feels >= 20 ? 'shirt' : 'cardigan');
-            tips.push(`오늘 일교차가 약 ${formatWithUnit(dailyRange, 1, '°C')}입니다. 낮과 밤에 벗고 입기 쉬운 레이어가 유리합니다.`);
+            tips.push(`${period ?? '오늘'} 일교차가 약 ${formatWithUnit(dailyRange, 1, '°C')}입니다. 낮과 밤에 벗고 입기 쉬운 레이어가 유리합니다.`);
             tags.push('🌗 일교차 큼');
         }
 
-        const protection = scoreOutfitWeatherProtection({ code, precipitation, precipitationProbability, wind, gust, snowfall });
-        const cleanPieces = dedupeOutfitPieces(pieces).slice(0, 9);
+        const protection = scoreOutfitWeatherProtection({
+            code: thunderCode ?? wetCode ?? snowCode ?? code,
+            precipitation, precipitationProbability, wind, gust,
+            snowfall: snowCode !== undefined ? Math.max(snowfall, .01) : snowfall
+        });
+        // 날짜별로 비·눈·일교차가 겹쳐도 중요한 추가 준비물을 누락하지 않습니다.
+        const cleanPieces = period ? dedupeOutfitPieces(pieces) : dedupeOutfitPieces(pieces).slice(0, 9);
         const coldScore = clampOutfitScore(Math.round(band.cold + Math.max(0, 12 - (feels ?? 12)) * 1.4 + (wind >= 18 ? 8 : 0)));
         const heatScore = clampOutfitScore(Math.round(band.heat + Math.max(0, (feels ?? 18) - 24) * 2 + (humidity >= 80 && (feels ?? 0) >= 23 ? 8 : 0)));
 
         return {
             title: band.title,
             emoji: band.emoji,
-            summary: band.summary,
+            summary: period ? `${period} 하루의 활동 시간대를 기준으로 추천합니다. ${band.summary}` : band.summary,
             pieces: cleanPieces,
-            advice: advice.slice(0, 6),
-            tips: tips.slice(0, 5),
-            tags: [...new Set(tags)].slice(0, 7),
+            advice: period ? advice : advice.slice(0, 6),
+            tips: period ? tips : tips.slice(0, 5),
+            tags: period ? [...new Set(tags)] : [...new Set(tags)].slice(0, 7),
             comfortTemp,
             coldScore,
             heatScore,
@@ -781,16 +949,48 @@
         if (DOM.outfitWeatherScore) DOM.outfitWeatherScore.textContent = String(rec.weatherScore);
     }
 
-    function renderOutfitFeature(current, hourly, dailyData, aqiData) {
-        if (!DOM.outfitWeatherSection) return;
-        const snapshot = buildOutfitWeatherSnapshot(current, hourly, dailyData, aqiData);
-        if (!snapshot) {
+    let outfitPeriod = 'current';
+    let outfitWeatherData = null;
+    function renderOutfitFeature(current, hourly, dailyData, aqiData, timezone) {
+        outfitWeatherData = { current, hourly, dailyData, aqiData, timezone };
+        renderSelectedOutfit();
+    }
+
+    function renderSelectedOutfit() {
+        if (!DOM.outfitWeatherSection || !outfitWeatherData) return;
+        const { current, hourly, dailyData, aqiData, timezone } = outfitWeatherData;
+        const period = outfitPeriod === 'today' ? '오늘' : outfitPeriod === 'tomorrow' ? '내일' : '현재';
+        const currentDate = getWeatherLocalDate(Date.now(), timezone) ?? current?.time?.slice(0,10);
+        const nextDate = currentDate && Number.isFinite(Date.parse(currentDate + 'T00:00:00Z'))
+            ? new Date(Date.parse(currentDate + 'T00:00:00Z') + 86400000).toISOString().slice(0,10) : null;
+        const date = outfitPeriod === 'tomorrow' ? nextDate : currentDate;
+        const snapshot = outfitPeriod === 'current'
+            ? buildOutfitWeatherSnapshot(current, hourly, dailyData, aqiData)
+            : buildDailyOutfitSnapshot(date, period, hourly, dailyData);
+        const caption = document.getElementById('outfitPeriodCaption');
+        const basis = document.getElementById('outfitRecommendBasis');
+        const title = document.getElementById('outfitRecommendTitle');
+        title.textContent = outfitPeriod === 'current' ? '🎯 추천 옷차림' : `🎯 ${period} 추천 옷차림`;
+        if (outfitPeriod === 'current') {
+            caption.textContent = snapshot?.time
+                ? `${snapshot.time.replace('T', ' ')} 현지 시각 · ${snapshot.time.slice(0,10) === currentDate ? '현재 모델 추정값' : '저장된 이전 날짜 자료'} 기준`
+                : '현재 기온과 체감온도를 기준으로 추천합니다.';
+            basis.textContent = '기준은 체감 온도 중심, 실제 기온 보조입니다.';
+        } else {
+            caption.textContent = `${date ?? ''} ${period} · ${snapshot?.sampleNote ?? '해당 날짜 자료 확인 중'}${snapshot ? ' · 겉옷과 신발은 시간대·날씨에 따라 선택해 주세요.' : ''}`;
+            basis.textContent = '하루의 체감·실제 기온과 일교차, 강수, 바람, 자외선까지 반영합니다.';
+        }
+        if (!snapshot || (toFiniteNumber(snapshot.temperature_2m) === null && toFiniteNumber(snapshot.apparent_temperature) === null)) {
             if (DOM.outfitTitle) DOM.outfitTitle.textContent = '추천을 만들 수 없습니다';
-            if (DOM.outfitSummary) DOM.outfitSummary.textContent = '현재 날씨 데이터가 부족해 옷차림 추천을 표시하지 못했습니다.';
-            renderOutfitList(['현재 날씨 데이터를 불러온 뒤 다시 확인해 주세요.'], DOM.outfitAdviceList);
+            if (DOM.outfitSummary) DOM.outfitSummary.textContent = `${period} 날씨 데이터가 부족해 옷차림 추천을 표시하지 못했습니다.`;
+            if (DOM.outfitBasisPill) DOM.outfitBasisPill.textContent = '🌡️ 자료 없음';
+            if (DOM.outfitEmoji) DOM.outfitEmoji.textContent = '🧭';
+            renderOutfitList(['해당 날짜의 날씨를 불러온 뒤 다시 확인해 주세요.'], DOM.outfitAdviceList);
             renderOutfitList(['기온·바람·강수 정보를 확인할 수 없습니다.'], DOM.outfitTipsList);
             renderOutfitTags([]);
             renderOutfitCloset([]);
+            for (const bar of [DOM.outfitColdBar, DOM.outfitHeatBar, DOM.outfitWeatherBar]) bar?.style.setProperty('--value', '0%');
+            for (const score of [DOM.outfitColdScore, DOM.outfitHeatScore, DOM.outfitWeatherScore]) if (score) score.textContent = '--';
             return;
         }
 
@@ -2307,7 +2507,7 @@
         renderDetailedObservations(current, weatherData.hourly);
         renderAirQuality(aqiData, weatherData.daily);
         renderWeatherBriefing(current, weatherData.hourly, weatherData.daily, aqiData);
-        renderOutfitFeature(current, weatherData.hourly, weatherData.daily, aqiData);
+        renderOutfitFeature(current, weatherData.hourly, weatherData.daily, aqiData, weatherData.timezone);
         renderNext24Hours(current, weatherData.hourly);
         renderWeeklyTempChart(weatherData.daily);
         renderDailyForecasts(weatherData.daily, aqiData ? aqiData.hourly : null);
@@ -2452,7 +2652,7 @@
         if (!root || LAT === null || LON === null) return;
         const $ = id => document.getElementById("wc-" + id);
         const INTERVAL = 15 * 60 * 1000;
-        const cachePrefix = "mothnote_weather_compare_v1:";
+        const cachePrefix = "mothnote_weather_compare_v2:";
         const cacheKey = cachePrefix + LAT + "," + LON;
         root.hidden = false;
         const hourlyFields = ["temperature_2m","apparent_temperature","relative_humidity_2m","precipitation","precipitation_probability","weather_code","wind_speed_10m","wind_gusts_10m","cloud_cover","is_day","snowfall"];
@@ -2536,6 +2736,7 @@
           const daySeconds = 86400;
           const midnightUTC = Date.parse(date + "T00:00:00Z") / 1000;
           const previous = new Date((midnightUTC - daySeconds) * 1000).toISOString().slice(0,10);
+          const tomorrow = new Date((midnightUTC + daySeconds) * 1000).toISOString().slice(0,10);
           const byStamp = new Map();
           for (const [i, stamp] of raw.hourly.time.entries()) {
             if (Number.isSafeInteger(stamp)) {
@@ -2544,33 +2745,27 @@
           }
           if (!byStamp.size) throw Error("시간별 시각 누락");
           const missing = Object.fromEntries(hourlyFields.map(field => [field, null]));
-          const samples = new Map([[previous, []], [date, []]]);
-          const slotsByTime = new Map();
+          const samples = new Map([[previous, []], [date, []], [tomorrow, []]]);
           // Walk actual hours. Missing observations keep their place; DST can skip or repeat a local time.
           const phase = ((byStamp.keys().next().value % 3600) + 3600) % 3600;
-          for (let stamp = midnightUTC - 2 * daySeconds + phase; stamp < midnightUTC + 2 * daySeconds; stamp += 3600) {
+          for (let stamp = midnightUTC - 2 * daySeconds + phase; stamp < midnightUTC + 3 * daySeconds; stamp += 3600) {
             const wall = localMoment(stamp * 1000, clock);
             const list = samples.get(wall.date);
             if (!list) continue;
             const occurrence = list.filter(sample => sample.time === wall.time).length + 1;
             const key = wall.time + "/" + occurrence;
-            if (!slotsByTime.has(key)) slotsByTime.set(key, { key, time: wall.time, hour: wall.hour, occurrence });
             list.push({ ...wall, key, stamp, row: byStamp.get(stamp) ?? missing, ending: byStamp.get(stamp + 3600) ?? missing });
           }
-          const slots = [...slotsByTime.values()].sort((a,b) => a.time.localeCompare(b.time) || a.occurrence - b.occurrence);
-          slots.forEach((slot, index) => {
-            slot.index = index;
-            slot.label = slotsByTime.has(slot.time + "/2") ? `${slot.time} ${slot.occurrence === 1 ? "①" : "②"}` : slot.time;
-          });
+
           const daily = raw.daily ?? {};
           const dates = Array.isArray(daily.time) ? daily.time : [];
           const offset = raw.utc_offset_seconds;
           const dayKey = stamp => new Date((stamp + offset) * 1000).toISOString().slice(0,10);
 
-          function dayFor(day) {
+          function dayFor(day, slots) {
             const list = samples.get(day);
             const rows = list.map(sample => sample.row);
-            if (!rows.some(row => finite(row.temperature_2m))) throw Error("해당 날짜 기온 자료 없음");
+            if (!rows.some(row => finite(row.temperature_2m))) return null;
             const endings = list.map(sample => sample.ending);
             const bySlot = new Map(list.map(sample => [sample.key, sample.row]));
             const hours = slots.map(slot => bySlot.get(slot.key) ?? missing);
@@ -2617,23 +2812,65 @@
             });
             return { date: day, hours, st, periods, samples: list, daily: { sunrise: rise?.time, sunset: set?.time, length } };
           }
-          const past = dayFor(previous), recent = dayFor(date);
           let current = null;
           if (Number.isSafeInteger(raw.current?.time) && finite(raw.current?.temperature_2m)) {
             const wall = localMoment(raw.current.time * 1000, clock);
             if (wall.date === date) current = { time: wall.time, temperature_2m: raw.current.temperature_2m,
               apparent_temperature: numberFor("apparent_temperature", raw.current.apparent_temperature) };
           }
-          return { date, at, source, clock, zone: raw.timezone, slots, slotsByTime, past, recent, current };
+          const meta = { date, at, source, clock, zone: raw.timezone, current };
+          function makePair(first, second) {
+            const slotsByTime = new Map();
+            for (const day of [first, second]) {
+              for (const { key, time, hour } of samples.get(day)) {
+                if (!slotsByTime.has(key)) slotsByTime.set(key, { key, time, hour, occurrence: Number(key.split("/")[1]) });
+              }
+            }
+            const slots = [...slotsByTime.values()].sort((a,b) => a.time.localeCompare(b.time) || a.occurrence - b.occurrence);
+            slots.forEach((slot, index) => {
+              slot.index = index;
+              slot.label = slotsByTime.has(slot.time + "/2") ? `${slot.time} ${slot.occurrence === 1 ? "①" : "②"}` : slot.time;
+            });
+            const past = dayFor(first, slots), recent = dayFor(second, slots);
+            return past && recent ? { ...meta, slots, slotsByTime, past, recent } : null;
+          }
+          const pairs = { yesterdayToday: makePair(previous, date), todayTomorrow: makePair(date, tomorrow) };
+          if (!pairs.yesterdayToday && !pairs.todayTomorrow) throw Error("비교할 날짜의 기온 자료 없음");
+          return { ...meta, pairs };
         }
 
         const apiQuery = new URLSearchParams({
           latitude: String(LAT), longitude: String(LON), timezone: "auto", timeformat: "unixtime",
           // Include both edges of the comparison, also across UTC offset changes.
-          past_days: "2", forecast_days: "2", temperature_unit: "celsius", wind_speed_unit: "ms", precipitation_unit: "mm",
+          past_days: "2", forecast_days: "3", temperature_unit: "celsius", wind_speed_unit: "ms", precipitation_unit: "mm",
           hourly: hourlyFields.join(","), daily: dailyFields.join(","), current: currentFields.join(",")
         });
-        let model = null, context = null, activeMetric = 0, selectedHour = 0, manualHour = false, graphMode = true;
+        let bundle = null, model = null, context = null, activeMetric = 0, selectedHour = 0, manualHour = false, graphMode = true;
+        let activePeriod = "yesterdayToday";
+        const tabViews = new Map();
+        const isTomorrowComparison = () => activePeriod === "todayTomorrow";
+        function rememberTabView() {
+          tabViews.set(activePeriod, { activeMetric, graphMode, selectedKey: manualHour && model ? model.slots[selectedHour]?.key : null });
+        }
+        function restoreTabView() {
+          model = bundle?.pairs[activePeriod] ?? null;
+          const view = tabViews.get(activePeriod);
+          activeMetric = view?.activeMetric ?? 0;
+          graphMode = view?.graphMode ?? true;
+          const slot = model?.slotsByTime.get(view?.selectedKey);
+          manualHour = Boolean(slot);
+          selectedHour = slot?.index ?? 0;
+          context = null;
+          geometry = null;
+        }
+        function updateBundle(next) {
+          rememberTabView();
+          if (bundle?.date !== next.date) {
+            for (const view of tabViews.values()) view.selectedKey = null;
+          }
+          bundle = next;
+          restoreTabView();
+        }
         let pending = null, lastAttempt = 0, requestDate = "", fetchError = "", geometry = null, resizeFrame = 0;
         let timer = 0, active = true;
         const clockHour = index => model.slots[index].label;
@@ -2641,9 +2878,10 @@
         function viewContext(now = Date.now()) {
           const liveDate = model.date === localMoment(now, model.clock).date;
           const reference = (liveDate ? now : model.at) / 1000;
-          const samples = model.recent.samples;
+          const samples = (isTomorrowComparison() ? model.past : model.recent).samples;
           const sample = samples.filter(item => item.stamp <= reference).at(-1) ?? samples[0];
-          const pastName = liveDate ? "어제" : shortDay(model.past.date), recentName = liveDate ? "오늘" : shortDay(model.date);
+          const pastName = liveDate ? (isTomorrowComparison() ? "오늘" : "어제") : shortDay(model.past.date);
+          const recentName = liveDate ? (isTomorrowComparison() ? "내일" : "오늘") : shortDay(model.recent.date);
           const beforeFirst = sample.stamp > reference;
           const ref = model.slotsByTime.get(sample.key).index;
           return { liveDate, pastName, recentName, ref, beforeFirst, forecastStart: beforeFirst ? 0 : ref + 1 };
@@ -2654,13 +2892,17 @@
           if (node.textContent!==text) node.textContent=text;
         }
         function renderStatus() {
-          const stamp=model ? localMoment(model.at, model.clock) : null;
-          setText("dateLine",model ? longDay(model.date) : "현지 시각 확인 중");
-          setText("zone",model ? "설정 위치의 현지 시각 · " + model.zone : "설정 위치의 현지 시각");
+          const stamp=bundle ? localMoment(bundle.at, bundle.clock) : null;
+          setText("dateLine",model ? `${longDay(model.past.date)} → ${longDay(model.recent.date)}` : "현지 시각 확인 중");
+          setText("zone",bundle ? "설정 위치의 현지 시각 · " + bundle.zone : "설정 위치의 현지 시각");
+          setText("sourceNote",isTomorrowComparison()
+            ? "조회 당시 오늘은 모델 추정과 남은 시간 예보, 내일은 하루 전체 예보를 사용합니다."
+            : "조회 당시 어제는 보관된 기상모델 값이며 오늘은 모델 추정과 예보를 사용합니다.");
           setText("stamp",stamp?`${shortDay(stamp.date)} ${stamp.time} 조회`:"");
           let text="",kind="",notice="";
           if (pending) { text="갱신 중";kind="busy"; }
           else if (fetchError) { text=model?"저장 자료":"연결 실패";kind=model?"saved":"error"; }
+          else if (bundle && !model) { text="자료 부족";kind="error"; }
           else if (model?.source==="network") { text="갱신 완료";kind="ok"; }
           else { text=model?"저장 자료":"불러오는 중";kind=model?"saved":"busy"; }
           $("status").dataset.kind=kind;
@@ -2677,8 +2919,9 @@
           $("refresh").classList.toggle("busy",Boolean(pending));
           $("refresh").setAttribute("aria-busy",String(Boolean(pending)));
           if (!model) {
-            setText("emptyTitle",fetchError?"날씨를 불러오지 못했습니다":"설정 위치의 날씨를 불러오는 중입니다");
-            setText("emptyText",fetchError?`${fetchError} 연결을 확인한 뒤 위의 새로고침을 눌러 주세요.`:"두 날의 같은 시간대를 맞추고 있습니다.");
+            const unavailable = bundle && !pending;
+            setText("emptyTitle",fetchError?"날씨를 불러오지 못했습니다":unavailable?"선택한 날짜의 날씨 자료가 부족합니다":"설정 위치의 날씨를 불러오는 중입니다");
+            setText("emptyText",fetchError?`${fetchError} 연결을 확인한 뒤 위의 새로고침을 눌러 주세요.`:unavailable?"다른 비교 탭을 확인하거나 새로고침해 주세요.":"두 날의 같은 시간대를 맞추고 있습니다.");
           }
         }
         function heroDay(day,name,row,today) {
@@ -2693,19 +2936,21 @@
           const {past,recent}=model, {ref,liveDate,pastName,recentName}=context;
           const a=past.hours[ref], b=recent.hours[ref];
           const dt=gap(b.temperature_2m,a.temperature_2m), df=gap(b.apparent_temperature,a.apparent_temperature);
-          const previous=liveDate?"어제":"전날";
+          const previous=liveDate?pastName:"전날";
+          const subject=isTomorrowComparison()&&liveDate?"내일은 ":"";
+          const sameAs=previous.endsWith("제")?previous+"와":previous+"과";
           let headline="기온 비교 자료가 부족해요";
-          if (dt===0) headline=previous+"와 기온이 같아요";
-          else if (finite(dt)) headline=`${previous}보다 <span class="amount ${direction(dt)}">${number(Math.abs(dt))}°C</span> ${dt>0?"높아요":"낮아요"}`;
+          if (dt===0) headline=subject+sameAs+" 기온이 같아요";
+          else if (finite(dt)) headline=`${subject}${previous}보다 <span class="amount ${direction(dt)}">${number(Math.abs(dt))}°C</span> ${dt>0?"높아요":"낮아요"}`;
           $("headline").innerHTML=headline;
           let felt="이 시각의 체감온도 자료가 부족합니다.";
-          if (df===0) felt=`체감온도는 ${previous}와 같아요.`;
+          if (df===0) felt=`체감온도는 ${sameAs} 같아요.`;
           else if (finite(df)) {
             const also=finite(dt) && dt*df>0;
             const opposite=finite(dt) && dt*df<0;
             felt=`체감온도${also?"도":"는"} ${opposite?"오히려 ":""}${number(Math.abs(df))}°C ${df>0?"높아요":"낮아요"}.`;
           }
-          setText("heroBasis", context.beforeFirst ? "첫 시간대 예보 비교" : liveDate ? "같은 시각 기온 비교" : "저장 시점의 같은 시각 비교");
+          setText("heroBasis", context.beforeFirst ? "첫 시간대 예보 비교" : liveDate ? (isTomorrowComparison() ? "내일 같은 시각 기온 예보 비교" : "같은 시각 기온 비교") : "저장 시점의 같은 시각 비교");
           setText("refHour",clockHour(ref) + " 현지 시각");
           setText("feelSentence",felt);
           $("dayPair").innerHTML=heroDay(past,pastName,a,false)+heroDay(recent,recentName,b,true);
@@ -2716,7 +2961,7 @@
             ["🌡️","최고기온","high","°C",1,true],["❄️","최저기온","low","°C",1,true],
             ["🌧️","총강수량","rain","mm",1,false],["💨","최대풍속","wind","m/s",1,false]
           ];
-          setText("briefNote",context.liveDate?"오늘 남은 시간 예보 포함":"저장 당시 하루 예보 포함");
+          setText("briefNote",context.liveDate?(isTomorrowComparison()?"오늘 남은 시간·내일 전체 예보 포함":"오늘 남은 시간 예보 포함"):"저장 당시 하루 예보 포함");
           $("briefRows").innerHTML=rows.map(([icon,title,key,unit,n,thermal])=>`<tr>
             <th scope="row"><span class="emoji" aria-hidden="true">${icon}</span>${title}</th>
             <td>${valueText(y[key],unit,n)}</td><td>${valueText(t[key],unit,n)}</td>
@@ -2760,10 +3005,17 @@
           sun.push(["낮 길이",duration(length(y)),duration(length(t)),sunDelta(gap(length(t),length(y),0),true)]);
           $("sunTable").innerHTML=simpleTable(sun,"일출, 일몰과 낮 길이");
           const c=model.current;
-          setText("latestModel",c?`${shortDay(model.date)} ${c.time} 모델 추정값은 기온 ${valueText(c.temperature_2m,"°C")}, 체감 ${valueText(c.apparent_temperature,"°C")}입니다. 첫 화면은 두 날짜의 같은 현지 시각을 비교합니다.`:"");
+          setText("latestModel",c?`${shortDay(model.date)} ${c.time} 모델 추정값은 기온 ${valueText(c.temperature_2m,"°C")}, 체감 ${valueText(c.apparent_temperature,"°C")}입니다. 첫 화면은 두 날짜의 같은 현지 시각을 비교합니다.${isTomorrowComparison()?" 내일 수치는 예보입니다.":""}`:"");
         }
         function renderAll() {
-          if (!model) { renderStatus();return; }
+          if (!model) {
+            $("dashboard").hidden = true;
+            $("empty").hidden = false;
+            context = null;
+            geometry = null;
+            renderStatus();
+            return;
+          }
           context=viewContext();
           if (!manualHour) selectedHour=context.ref;
           $("dashboard").hidden=false;
@@ -2896,7 +3148,9 @@
           setText("tableCaption",`시간별 ${m.label} 비교. 단위 ${m.unit}.`);
           $("hourRows").innerHTML=model.past.hours.map((a,h)=>{
             const b=model.recent.hours[h], d=gap(b[m.key],a[m.key],m.n);
-            const tag=h >= context.forecastStart ? "예보" : h === context.ref ? (context.liveDate ? "현재" : "기준") : "";
+            const tag=isTomorrowComparison()
+              ? (h >= context.forecastStart ? "양일 예보" : h === context.ref ? (context.liveDate ? "현재/내일 예보" : "기준/예보") : "내일 예보")
+              : h >= context.forecastStart ? "예보" : h === context.ref ? (context.liveDate ? "현재" : "기준") : "";
             return `<tr data-hour="${h}" class="${h===context.ref?"ref-row":""} ${h===selectedHour?"selected-row":""}"><th scope="row">${clockHour(h)}${tag?`<span class="small-tag">${tag}</span>`:""}</th><td>${valueText(a[m.key],m.unit,m.n)}</td><td class="new-cell">${valueText(b[m.key],m.unit,m.n)}</td><td>${deltaText(d,m.unit,m.n)}</td></tr>`;
           }).join("");
         }
@@ -2917,7 +3171,9 @@
           $("readDiff").innerHTML=finite(d)?`${signNumber(d,m.n)}<small>${deltaUnit(m.unit)}</small>`:"—";
           $("hourPick").value=selectedHour;
           setText("refButton",context.beforeFirst?"첫 비교 시각":context.liveDate?"현재 시각":"기준 시각");
-          const selectedType=selectedHour>=context.forecastStart?"예보":"시간별 모델값";
+          const selectedType=isTomorrowComparison()
+            ? (selectedHour>=context.forecastStart?"양일 예보":"오늘 모델값, 내일 예보")
+            : selectedHour>=context.forecastStart?"예보":"시간별 모델값";
           $("plot").setAttribute("aria-valuenow",String(selectedHour));
           $("plot").setAttribute("aria-valuetext",`${clockHour(selectedHour)}, ${context.pastName} ${valueText(a,m.unit,m.n)}, ${context.recentName} ${valueText(b,m.unit,m.n)}, 차이 ${deltaText(d,m.unit,m.n)}, ${selectedType}`);
           if (graphMode) drawMarker();
@@ -2950,7 +3206,8 @@
           setText("axisTitle",`${m.label} (${m.unit})`);
           const isAccumulated=bar || m.key==="precipitation_probability" || m.key==="wind_gusts_10m";
           const basis=bar?"직전 1시간 합계":m.key==="precipitation_probability"?"직전 1시간의 강수확률":"직전 1시간 최댓값";
-          setText("chartContext",isAccumulated?`표시 시각 ${basis}`:`${clockHour(context.ref)} ${context.liveDate?"현지 시각 기준":"저장 자료 기준"}`);
+          const chartBasis=isAccumulated?`표시 시각 ${basis}`:`${clockHour(context.ref)} ${context.liveDate?"현지 시각 기준":"저장 자료 기준"}`;
+          setText("chartContext",chartBasis+(isTomorrowComparison()?" · 두 번째 날짜는 조회 당시 전체 예보":""));
           const help=graphMode?"그래프를 누르거나, 그래프에 초점을 둔 뒤 방향키로 시각을 바꿀 수 있습니다.":"두 날짜의 같은 시각을 한 줄씩 비교합니다.";
           setText("chartHelp",help+(percent?" 차이는 퍼센트포인트(%p)입니다.":""));
           if (graphMode) drawChart(); else renderHourlyTable();
@@ -2961,7 +3218,7 @@
         function readCache() {
           try {
             const entry = JSON.parse(localStorage.getItem(cacheKey));
-            if (entry) model = unpack(entry, "cache");
+            if (entry) updateBundle(unpack(entry, "cache"));
           } catch { /* Damaged or unavailable storage does not block live weather. */ }
         }
         function saveCache(record) {
@@ -2987,7 +3244,7 @@
           pending = controller;
           const started = Date.now();
           lastAttempt = started;
-          requestDate = model ? localMoment(started, model.clock).date : "";
+          requestDate = bundle ? localMoment(started, bundle.clock).date : "";
           fetchError = "";
           renderAll();
           try {
@@ -2998,10 +3255,7 @@
             if (!response.ok) throw Error(response.status === 429 ? "RATE_LIMIT" : "HTTP");
             const record = { lat: LAT, lon: LON, at: started, raw: data };
             const next = unpack(record, "network");
-            const oldSlot = manualHour && model ? model.slots[selectedHour].key : null;
-            if (model?.date !== next.date || !next.slotsByTime.has(oldSlot)) manualHour = false;
-            if (manualHour) selectedHour = next.slotsByTime.get(oldSlot).index;
-            model = next;
+            updateBundle(next);
             requestDate = next.date;
             saveCache(record);
           } catch (error) {
@@ -3012,7 +3266,7 @@
             if (controller === pending) {
               pending = null;
               renderAll();
-              if (model && requestDate !== localMoment(Date.now(), model.clock).date) queueMicrotask(tick);
+              if (bundle && requestDate !== localMoment(Date.now(), bundle.clock).date) queueMicrotask(tick);
             }
           }
         }
@@ -3028,7 +3282,7 @@
             }
           }
           if (!lastAttempt || now < lastAttempt || now - lastAttempt >= INTERVAL
-              || (model && requestDate !== localMoment(now, model.clock).date)) {
+              || (bundle && requestDate !== localMoment(now, bundle.clock).date)) {
             void fetchComparison();
           }
           const untilRefresh = lastAttempt + INTERVAL - now;
@@ -3095,10 +3349,17 @@
         });
         window.addEventListener("pageshow", () => { active = true; tick(); });
         makeControls();
+        bindWeatherPeriodTabs($("tabs"), $("panel"), period => {
+          rememberTabView();
+          activePeriod = period;
+          restoreTabView();
+          renderAll();
+          if (model && !graphMode) scrollTableToSelection();
+        });
         readCache();
-        if (model) {
-          lastAttempt = model.at;
-          requestDate = model.date;
+        if (bundle) {
+          lastAttempt = bundle.at;
+          requestDate = bundle.date;
         }
         renderAll();
         tick();
@@ -3705,6 +3966,10 @@
 
     // --- EVENT LISTENERS & INITIALIZATION ---
     function setupEventListeners() {
+        bindWeatherPeriodTabs(document.getElementById('outfitTabs'), document.getElementById('outfitClosetPanel'), period => {
+            outfitPeriod = period;
+            renderSelectedOutfit();
+        });
         DOM.closeModalButton.onclick = () => DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS);
         window.onclick = event => { if (event.target === DOM.hourlyModal) DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS); };
         window.addEventListener('resize', () => { setupWeatherEffectsCanvas(); if (_appState.weatherEffect.currentEffectType) { startWeatherEffect(_appState.weatherEffect.currentEffectType); } });
