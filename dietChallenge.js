@@ -2820,6 +2820,32 @@
         }
     }
 
+    function getMonthlySeasonality(records) {
+        const changesByYearMonth = new Map();
+        for (let i = 1; i < records.length; i++) {
+            const previous = records[i - 1];
+            const current = records[i];
+            const yearMonth = current.date.slice(0, 7);
+            if (!previous.date.startsWith(yearMonth) || !isNextCalendarDay(previous, current)) continue;
+            const change = MathUtil.diff(current.weight, previous.weight);
+            changesByYearMonth.set(yearMonth, (changesByYearMonth.get(yearMonth) ?? 0) + change);
+        }
+
+        const monthTotals = new Map();
+        for (const [yearMonth, change] of changesByYearMonth) {
+            const month = Number(yearMonth.slice(5));
+            const stats = monthTotals.get(month) ?? { total: 0, years: 0 };
+            stats.total += change;
+            stats.years++;
+            monthTotals.set(month, stats);
+        }
+        const averages = new Map();
+        for (const [month, { total, years }] of monthTotals) {
+            if (years >= 2) averages.set(month, MathUtil.round(total / years));
+        }
+        return averages;
+    }
+
 	function renderAdvancedText(s) {
         if(AppState.records.length < 5) {
             DomUtil.setSafeHtml(AppState.getEl('advancedAnalysisList'), '<li class="insight-item">데이터가 5개 이상 쌓이면 분석을 제공합니다.</li>');
@@ -2893,12 +2919,23 @@
         // 5. 요일별 승률 (Day of Week Win Rate)
         const dayDeltas = [0,0,0,0,0,0,0]; 
         const dayCounts = [0,0,0,0,0,0,0];
+        const recentDayDeltas = Array(7).fill(0);
+        const recentDayCounts = Array(7).fill(0);
+        const fourWeeksAgo = new Date();
+        fourWeeksAgo.setDate(fourWeeksAgo.getDate() - 27);
+        const recentStartDate = DateUtil.format(fourWeeksAgo);
         for(let i=1; i<AppState.records.length; i++) {
-            if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date).getDay();
-            const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
+            const previous = AppState.records[i - 1];
+            const current = AppState.records[i];
+            if (!isNextCalendarDay(previous, current)) continue;
+            const d = DateUtil.parse(current.date).getDay();
+            const diff = MathUtil.diff(current.weight, previous.weight);
             dayDeltas[d] += diff;
             dayCounts[d]++;
+            if (previous.date >= recentStartDate) {
+                recentDayDeltas[d] += diff;
+                recentDayCounts[d]++;
+            }
         }
         const dayAvgs = dayDeltas.map((sum, i) => dayCounts[i] ? sum/dayCounts[i] : 0);
         const observedDayIndexes = dayCounts.map((count, index) => count > 0 ? index : null).filter(index => index !== null);
@@ -2940,19 +2977,10 @@
         }
 
         // 9. 시즈널리티 (Seasonality)
-        const monthlyGains = {};
-        for(let i=1; i<AppState.records.length; i++) {
-            const m = DateUtil.parse(AppState.records[i].date).getMonth() + 1;
-            const diff = AppState.records[i].weight - AppState.records[i-1].weight;
-            if(!monthlyGains[m]) monthlyGains[m] = 0;
-            monthlyGains[m] += diff;
-        }
-        let worstMonth = -1, maxVal = -999;
-        Object.keys(monthlyGains).forEach(m => {
-            if(monthlyGains[m] > maxVal) { maxVal = monthlyGains[m]; worstMonth = Number(m); }
-        });
-        if(maxVal > 1.0) {
-            htmlLines.push(`<li class="insight-item"><span class="insight-label">🍂 시즈널리티:</span> "<strong>${worstMonth}월</strong>에 체중이 증가하는 경향이 있습니다. 해당 시기에 활동량 저하를 주의하세요."</li>`);
+        const monthlyGains = getMonthlySeasonality(AppState.records);
+        const [worstMonth, worstMonthChange] = [...monthlyGains].sort((a, b) => b[1] - a[1])[0] ?? [];
+        if (worstMonthChange > 1) {
+            htmlLines.push(`<li class="insight-item"><span class="insight-label">🍂 시즈널리티:</span> 기록이 있는 여러 해의 <strong>${worstMonth}월</strong>에 관측된 일별 체중 변화 합계는 평균 <strong>+${worstMonthChange.toFixed(1)}kg</strong>입니다.</li>`);
         }
 
         // 10. 치팅 여파 (Cheating Recovery)
@@ -3083,8 +3111,10 @@
         }
 
         // 18. 7일의 법칙 경고 (7-Day Law)
-        if(dayAvgs[4] < 0 && (dayAvgs[5] > 0 || dayAvgs[6] > 0)) {
-            htmlLines.push(`<li class="insight-item"><span class="insight-label">🗓️ 7일의 법칙 경고:</span> "지난 4주간 통계를 보니, 목요일까지 잘 빼다가 금~토에 다시 찌우는 패턴이 반복됩니다. 이번 주 금요일을 조심하세요!"</li>`);
+        const recentGainDays = [5, 6].filter(day => recentDayCounts[day] >= 2 && MathUtil.round(recentDayDeltas[day]) > 0);
+        if (recentDayCounts[4] >= 2 && MathUtil.round(recentDayDeltas[4]) < 0 && recentGainDays.length > 0) {
+            const gainDays = recentGainDays.map(day => `${dayNames[day]}요일`).join('·');
+            htmlLines.push(`<li class="insight-item"><span class="insight-label">🗓️ 7일의 법칙 경고:</span> 지난 4주간 전날 대비 체중 변화는 목요일에 평균 감소했고, ${gainDays}에 평균 증가했습니다.</li>`);
         }
 
         // 19. 손절매 제안 (Stop Loss)
@@ -3247,8 +3277,9 @@
         
         // 33. 마의 N월 예보 (Month N Forecast)
         const nextMonth = new Date().getMonth() + 2 > 12 ? 1 : new Date().getMonth() + 2;
-        if (monthlyGains[nextMonth] > 1.0) {
-             htmlLines.push(`<li class="insight-item"><span class="insight-label">🗓️ 마의 ${nextMonth}월 예보:</span> "곧 <strong>${nextMonth}월</strong>입니다. 데이터상 ${nextMonth}월마다 평균 <strong>${monthlyGains[nextMonth].toFixed(1)}kg</strong> 증량하는 패턴이 있습니다. 대비하세요!"</li>`);
+        const nextMonthChange = monthlyGains.get(nextMonth);
+        if (nextMonthChange > 1) {
+             htmlLines.push(`<li class="insight-item"><span class="insight-label">🗓️ 마의 ${nextMonth}월 예보:</span> 이전 여러 해의 ${nextMonth}월에 관측된 일별 체중 변화 합계는 평균 <strong>+${nextMonthChange.toFixed(1)}kg</strong>입니다.</li>`);
         }
 
 		// 34. 버티기 (Zone) 승리 예측 (Zone Victory)
@@ -3365,6 +3396,7 @@
         // 40. 불금 효과 (TGIF)
         let friLosses = 0, friCount = 0;
         for(let i=1; i<AppState.records.length; i++) {
+            if (!isNextCalendarDay(AppState.records[i - 1], AppState.records[i])) continue;
             const d = DateUtil.parse(AppState.records[i].date);
             if (d.getDay() === 5) { // 금요일
                 if (AppState.records[i].weight < AppState.records[i-1].weight) friLosses++;
@@ -3372,24 +3404,22 @@
             }
         }
         if (friCount > 5 && (friLosses / friCount) > 0.8) {
-             htmlLines.push(`<li class="insight-item"><span class="insight-label">🎉 불금 효과:</span> "통계적으로 <strong>금요일 아침</strong> 체중이 가장 가볍습니다. 주중 관리를 매우 잘하고 계십니다!"</li>`);
+             htmlLines.push(`<li class="insight-item"><span class="insight-label">🎉 불금 효과:</span> 목요일과 금요일에 연속으로 측정한 ${friCount}회 중 ${friLosses}회(${Math.round(friLosses / friCount * 100)}%)에서 금요일 체중이 감소했습니다.</li>`);
         }
 
         // 41. 기록 공백 페널티 (Gap Penalty)
-        let gapPenalty = 0;
+        let gapChange = 0;
         let gapCount = 0;
         for(let i=1; i<AppState.records.length; i++) {
             const days = DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date));
             if (days >= 3) {
-                const diff = AppState.records[i].weight - AppState.records[i-1].weight;
-                if (diff > 0) {
-                    gapPenalty += diff;
-                    gapCount++;
-                }
+                gapChange += MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
+                gapCount++;
             }
         }
-        if (gapCount >= 2) {
-             htmlLines.push(`<li class="insight-item"><span class="insight-label">🕳️ 기록 공백의 법칙:</span> "3일 이상 기록을 쉴 때마다 평균 <strong>+${(gapPenalty/gapCount).toFixed(1)}kg</strong>씩 증량했습니다. 기록을 멈추면 살이 찝니다."</li>`);
+        const averageGapChange = gapCount > 0 ? MathUtil.round(gapChange / gapCount) : 0;
+        if (gapCount >= 2 && averageGapChange !== 0) {
+             htmlLines.push(`<li class="insight-item"><span class="insight-label">🕳️ 기록 공백의 법칙:</span> 측정 사이가 3일 이상인 ${gapCount}개 구간에서 체중이 평균 <strong>${averageGapChange > 0 ? '+' : ''}${averageGapChange.toFixed(1)}kg</strong> 변했습니다.</li>`);
         }
 
         // 42. 세트 포인트 저항 (Set Point Theory)

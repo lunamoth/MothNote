@@ -3479,12 +3479,15 @@
 
         // 날짜 배열만 존재하거나 기온이 null인 일별 응답을 완전한 캐시로 간주하지 않습니다.
         // 불완전한 응답은 표시할 수 있는 값만 사용하되 정상 캐시를 훼손하지 않습니다.
+        function hasCompleteRow(row) {
+            return row && Object.values(fieldsByApiName).every(field => Number.isFinite(row[field]));
+        }
+
         function hasCompletePeriod(rows, start, end) {
             if (!rows || !start || !end || start > end) return false;
             // 이 함수에는 최대 한 달 또는 22일의 예보만 전달됩니다.
             for (let date = start; date <= end; date = shift(date, 1)) {
-                const row = rows[date];
-                if (!row || !Object.values(fieldsByApiName).every(field => Number.isFinite(row[field]))) return false;
+                if (!hasCompleteRow(rows[date])) return false;
             }
             return true;
         }
@@ -3539,9 +3542,14 @@
                 if (!hasCompletePeriod(rows, expected.start, expected.end)) {
                     const canUseSaved = saved?.zone === entry.zone;
                     const fallbackRows = canUseSaved ? saved.rows : {};
-                    // 새 응답에 없는 날짜만 저장 자료로 보완합니다. 날짜별 수치를
-                    // 섞거나 null을 0으로 만들지 않고, 불완전 상태를 계속 알립니다.
+                    // 같은 날짜의 새 응답에 결측값이 있으면 완전한 저장 행을 우선합니다.
+                    // 두 응답의 수치를 같은 행에 섞지 않습니다.
                     const availableRows = { ...fallbackRows, ...rows };
+                    for (const [date, row] of Object.entries(rows)) {
+                        if (!hasCompleteRow(row) && hasCompleteRow(fallbackRows[date])) {
+                            availableRows[date] = fallbackRows[date];
+                        }
+                    }
                     return {
                         ...entry, rows: availableRows, cached: Boolean(canUseSaved),
                         warning: `${isForecast ? '최근 자료와 예보' : `${range.start}~${range.end}`} 일부 자료 누락${canUseSaved ? ' (저장된 자료 포함)' : ''}`
@@ -4110,6 +4118,11 @@
       const formatter=new Intl.DateTimeFormat('sv-SE',{timeZone:data.timezone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
       const today=formatter.format(new Date()).slice(0,10),days=data.daily.time.filter(d=>d>=today).sort().slice(0,10);
       if(!days.length||days[0]!==today)throw Error('현재 날짜에 해당하는 예보가 없습니다.');
+      const hourly = data.hourly;
+      if (!hourly.time.some((t, i) => dateOf(t) === today
+        && HOURLY.some(field => field !== 'is_day' && finite(hourly[field]?.[i])))) {
+       throw Error('현재 날짜의 시간별 예보 자료가 없습니다.');
+      }
       zone=data.timezone;localClock=formatter;
       $('locationInfo').textContent='설정 위치 기준 · 10일 예보 · 현지 시간대 '+zone;
       state.data=data;state.fetchedAt=at;state.days=days;

@@ -2372,24 +2372,11 @@ const exportCurrentData = async (settings) => {
         // 별도로 원문을 백업해 재설치나 복원 뒤에도 복구할 수 있게 합니다.
         const legacyHabitResult = readOptionalLocalStorageForExport(LEGACY_HABIT_DATA_KEY, '구버전 습관 원본');
         const legacyHabitV2Result = readOptionalLocalStorageForExport(LEGACY_HABIT_V2_DATA_KEY, '구버전 습관 V2 원본');
-        // 트래커를 아직 열지 않은 업그레이드 직후에는 구버전 키만 남아 있을 수 있습니다.
-        // 이를 데이터 없음으로 백업하면 정상 기록이 빠진 파일이 완전 백업으로 표시됩니다.
-        // 기존 트래커의 검증된 마이그레이션을 완료한 뒤 백업하도록 안내합니다.
-        if (habitTrackerResult.ok && habitTrackerData === null) {
-            const legacyHabitResults = [legacyHabitV2Result, legacyHabitResult];
-            if (legacyHabitResults.some(result => !result.ok)) {
-                showToast('구버전 습관 데이터의 존재 여부를 확인하지 못해 백업을 중단했습니다. 저장소 접근 상태를 확인한 뒤 다시 시도해주세요.', CONSTANTS.TOAST_TYPE.ERROR);
-                return false;
-            }
-            if (legacyHabitResults.some(result => result.value !== null)) {
-                await showAlert({
-                    title: '📤 습관 데이터 확인 필요',
-                    message: '구버전 습관 데이터가 남아 있어 현재 형식으로 백업할 수 없습니다. 습관 트래커를 한 번 열어 데이터 구조 업데이트가 완료되는지 확인한 뒤 다시 백업해주세요. 기존 데이터는 변경하지 않았습니다.',
-                    confirmText: '✅ 확인'
-                });
-                return false;
-            }
-        }
+        // 구버전 원본의 마이그레이션이 실패해도 노트와 읽을 수 있는 원본을 백업할 수 있어야 합니다.
+        // 통합 키가 없다는 이유로 null을 내보내면 복원 시 빈 통합 상태가 생겨 구버전 원본을 가립니다.
+        const needsHabitMigration = habitTrackerResult.ok && habitTrackerData === null
+            && [legacyHabitResult, legacyHabitV2Result].some(result => !result.ok || result.value !== null);
+        const habitBackupLabel = '습관 트래커 데이터';
         // [기능 추가] localStorage에서 다이어트 챌린지 데이터 가져오기
         const dietChallengeResult = readOptionalLocalStorageForExport(DIET_CHALLENGE_DATA_KEY, '다이어트 챌린지');
         const dietChallengeSettingsResult = readOptionalLocalStorageForExport(DIET_CHALLENGE_SETTINGS_KEY, '다이어트 챌린지 설정');
@@ -2401,7 +2388,7 @@ const exportCurrentData = async (settings) => {
         // 핵심 노트 백업은 계속 허용하되, 누락되는 항목을 명시하고 사용자가 부분 백업을 선택한 경우에만 저장합니다.
         const omittedBackupSections = [
             !storedSettingsResult.ok ? '설정' : null,
-            !habitTrackerResult.ok ? '습관 트래커 데이터' : null,
+            !habitTrackerResult.ok || needsHabitMigration ? habitBackupLabel : null,
             !legacyHabitResult.ok ? '구버전 습관 원본' : null,
             !legacyHabitV2Result.ok ? '구버전 습관 V2 원본' : null,
             !dietChallengeResult.ok ? '다이어트 챌린지 기록' : null,
@@ -2425,19 +2412,24 @@ const exportCurrentData = async (settings) => {
                 console.warn(`${label} 원문을 백업 파일에는 포함하지만 자동 복원 형식 검증에 실패했습니다.`, error);
             }
         };
-        checkOptionalBackupSection(habitTrackerResult, '습관 트래커 데이터', normalizeHabitTrackerImportValue);
+        checkOptionalBackupSection(habitTrackerResult, habitBackupLabel, normalizeHabitTrackerImportValue);
         checkOptionalBackupSection(dietChallengeResult, '다이어트 챌린지 기록', normalizeDietRecordsImportValue);
         checkOptionalBackupSection(dietChallengeSettingsResult, '다이어트 챌린지 설정', normalizeDietSettingsImportValue);
 
         const isPartialBackup = omittedBackupSections.length > 0 || unrestorableBackupSections.length > 0;
         const partialBackupDetails = [
-            ...omittedBackupSections.map(label => `${label}: 읽기 실패로 제외`),
+            ...omittedBackupSections.map(label => label === habitBackupLabel && needsHabitMigration
+                ? `${label}: 통합본 없음. 읽을 수 있는 구버전 원본은 포함되며, 통합본이 없는 환경에서 변환을 시도할 수 있습니다.`
+                : `${label}: 읽기 실패로 제외`),
             ...unrestorableBackupSections.map(label => `${label}: 손상된 원문은 보존하지만 자동 복원 불가`)
         ];
         if (isPartialBackup) {
+            const rawDataNotice = unrestorableBackupSections.length
+                ? ' 손상된 항목의 원문은 보존하지만 자동 가져오기에서는 복원되지 않습니다.'
+                : '';
             const shouldSavePartialBackup = await showConfirm({
                 title: '⚠️ 완전한 복원을 보장할 수 없습니다',
-                message: `다음 항목에 문제가 있습니다: ${partialBackupDetails.join(', ')}. 핵심 노트와 폴더 데이터는 포함됩니다. 손상된 항목의 원문은 보존하지만 자동 가져오기에서는 복원되지 않습니다. 이 파일만 믿고 원본을 삭제하지 마세요. 부분 백업을 저장하시겠습니까?`,
+                message: `다음 항목에 문제가 있습니다: ${partialBackupDetails.join(', ')}. 핵심 노트와 폴더 데이터는 포함됩니다.${rawDataNotice} 이 파일만 믿고 원본을 삭제하지 마세요. 부분 백업을 저장하시겠습니까?`,
                 confirmText: '⚠️ 부분 백업 저장',
                 cancelText: '❌ 취소',
                 confirmButtonType: 'danger'
@@ -2565,7 +2557,7 @@ const exportCurrentData = async (settings) => {
             lastSavedTimestamp: exportState.lastSavedTimestamp || Date.now(),
             // localStorage 읽기 자체가 실패한 항목은 null로 가장하지 않고 키를 생략합니다.
             // 그래야 이 백업을 다시 가져올 때 정상적인 기존 부가 데이터를 잘못 지우지 않습니다.
-            ...(habitTrackerResult.ok ? { habitTrackerData: habitTrackerDataForExport } : {}),
+            ...(habitTrackerResult.ok && !needsHabitMigration ? { habitTrackerData: habitTrackerDataForExport } : {}),
             // 원본이 없는 경우 필드를 생략하여 다른 기기의 기존 원본을 지우지 않습니다.
             ...(legacyHabitResult.ok && legacyHabitResult.value !== null ? { legacyHabitTrackerData: legacyHabitResult.value } : {}),
             ...(legacyHabitV2Result.ok && legacyHabitV2Result.value !== null ? { legacyHabitTrackerDataV2: legacyHabitV2Result.value } : {}),
