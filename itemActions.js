@@ -892,7 +892,13 @@ export const handleAddFolder = async () => {
         return {
             newData: latestData,
             successMessage: null,
-            postUpdateState: { activeFolderId: newFolderId, activeNoteId: null }
+            postUpdateState: {
+                activeFolderId: newFolderId,
+                activeNoteId: null,
+                dateFilter: null,
+                searchTerm: '',
+                preSearchActiveNoteId: null
+            }
         };
     });
 
@@ -1054,16 +1060,9 @@ export const handleToggleFavorite = async (id) => {
         
         data.favorites = Array.from(favoritesSet);
 
-        let postUpdateState = {};
-        if (state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.FAVORITES.id && !isNowFavorite) {
-            postUpdateState.searchTerm = '';
-            postUpdateState.preSearchActiveNoteId = null;
-        }
-
         return {
             newData: data,
-            successMessage: isNowFavorite ? CONSTANTS.MESSAGES.SUCCESS.NOTE_FAVORITED : CONSTANTS.MESSAGES.SUCCESS.NOTE_UNFAVORITED,
-            postUpdateState
+            successMessage: isNowFavorite ? CONSTANTS.MESSAGES.SUCCESS.NOTE_FAVORITED : CONSTANTS.MESSAGES.SUCCESS.NOTE_UNFAVORITED
         };
     });
 };
@@ -1975,7 +1974,9 @@ export const startRename = async (liElement, type) => {
     const id = liElement?.dataset.id;
     if (!id || isStartingRename || state.renamingItemId || state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) return;
     if (Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(vf => vf.id === id)) return;
-    if (state.isPerformingOperation) {
+    // 더블클릭의 첫 클릭이 본문 blur 저장을 시작할 수 있습니다. 이 경우
+    // 아래의 노트 저장이 끝날 때까지 기다린 뒤 이름 편집기로 진입합니다.
+    if (state.isPerformingOperation && !state.isDirty) {
         showToast('다른 저장 작업이 끝난 뒤 이름 변경을 다시 시도해주세요.', CONSTANTS.TOAST_TYPE.ERROR);
         return;
     }

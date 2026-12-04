@@ -2995,9 +2995,9 @@ const parseDietImportDate = value => {
         return null;
     }
 
-    const today = new Date();
-    today.setHours(0, 0, 0, 0);
-    return date > today ? null : dateText;
+    // 통합 백업에도 측정 당시의 달력 날짜를 보존합니다. 현재 시간대의
+    // 오늘과 비교하면 다른 지역에서 만든 정상 백업을 건너뛸 수 있습니다.
+    return dateText;
 };
 
 const roundDietImportNumber = value => Math.round((value + Number.EPSILON) * 10) / 10;

@@ -1511,9 +1511,9 @@ document.addEventListener('DOMContentLoaded', () => {
             
             const prevStats = this.calculateReportStats(prevStartDate, prevEndDate);
             
-            const difference = currentStats.rate - prevStats.rate;
             let comparisonHTML = '';
-            if (prevStats.totalPossible > 0) {
+            if (currentStats.totalPossible > 0 && prevStats.totalPossible > 0) {
+                const difference = currentStats.rate - prevStats.rate;
                 let icon = '➖';
                 let color = 'var(--text-secondary-color)';
                 if (difference > 0) {
@@ -1523,8 +1523,9 @@ document.addEventListener('DOMContentLoaded', () => {
                     icon = `🔽`;
                     color = 'var(--missed-color)';
                 }
-                comparisonHTML = `<span style="font-size: 0.9em; color: ${color}; margin-left: 10px;">${icon} ${Math.abs(difference)}%</span>`;
+                comparisonHTML = `<span style="font-size: 0.9em; color: ${color}; margin-left: 10px;">${icon} ${Math.abs(difference)}%p</span>`;
             }
+            const currentRate = currentStats.totalPossible > 0 ? `${currentStats.rate}%` : '예정된 실천 없음';
 
             const getBtnClass = (p) => this.state.reportPeriod === p ? 'active' : '';
 
@@ -1545,7 +1546,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="stat-item">
                        <span>평균 달성률</span>
                        <div style="display: flex; align-items: center;">
-                         <span style="font-size: 1.5em; color: var(--primary-color);">${currentStats.rate}%</span>
+                         <span style="font-size: 1.5em; color: var(--primary-color);">${currentRate}</span>
                          ${comparisonHTML}
                        </div>
                     </div>
@@ -1587,15 +1588,15 @@ document.addEventListener('DOMContentLoaded', () => {
                     </div>`;
             }
 
-            let summaryMessage = `지난 주에는 평균 <span style="color:var(--primary-color); font-weight: bold;">${stats.completionRate}%</span>의 달성률을 보였어요. `;
+            let summaryMessage = `${periodTitle}에는 평균 <span style="color:var(--primary-color); font-weight: bold;">${stats.completionRate}%</span>의 달성률을 보였어요. `;
             if (stats.completionRate >= 90) {
-                summaryMessage += "정말 대단해요! 완벽에 가까운 한 주였습니다. ✨";
+                summaryMessage += "정말 대단해요! 예정된 실천을 거의 모두 완료했어요. ✨";
             } else if (stats.completionRate >= 70) {
                 summaryMessage += "아주 잘하고 있어요! 꾸준함이 엿보이네요. 👍";
             } else if (stats.completionRate >= 50) {
-                summaryMessage += "절반의 성공! 다음 주에는 조금 더 힘내봐요. 😊";
+                summaryMessage += "절반의 성공! 다음에는 조금 더 힘내봐요. 😊";
             } else {
-                summaryMessage += "괜찮아요, 다시 시작하면 돼요! 이번 주 목표를 다시 세워볼까요? 💪";
+                summaryMessage += "괜찮아요, 다시 시작하면 돼요! 목표를 다시 세워볼까요? 💪";
             }
 
             return `
@@ -2447,7 +2448,7 @@ document.addEventListener('DOMContentLoaded', () => {
                         }
                     });
                 }
-                data.push(totalPossible > 0 ? (totalCompleted / totalPossible) * 100 : 0);
+                data.push(totalPossible > 0 ? (totalCompleted / totalPossible) * 100 : null);
             }
             
             this.state.chartInstances.main = new Chart(ctx, {

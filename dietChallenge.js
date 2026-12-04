@@ -711,7 +711,9 @@
     const sanitizeDietRecord = (raw) => {
         if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
         const date = typeof raw.date === 'string' ? raw.date.trim() : '';
-        if (!DateUtil.isValidDateString(date) || DateUtil.isFuture(date)) return null;
+        // 기존 기록의 날짜는 측정 당시의 달력 날짜입니다. 저장·복원 시점의
+        // 시간대가 달라져도 유효한 날짜와 기록을 그대로 보존합니다.
+        if (!DateUtil.isValidDateString(date)) return null;
 
         const weight = parseFiniteNumericScalar(raw.weight);
         if (weight === null || weight < CONFIG.LIMITS.MIN_WEIGHT || weight > CONFIG.LIMITS.MAX_WEIGHT) return null;
@@ -1475,7 +1477,9 @@
         const fatStr = fatInput.value;
 
         if (!date || !DateUtil.isValidDateString(date)) return showToast('유효한 날짜를 입력해주세요.');
-        if (DateUtil.isFuture(date)) return showToast('미래 날짜의 기록은 추가할 수 없습니다.');
+        if (date !== AppState.state.editingDate && DateUtil.isFuture(date)) {
+            return showToast('미래 날짜의 기록은 추가할 수 없습니다.');
+        }
         
         // 값이 비어있는지 확인
         if (!weightStr || weightStr.trim() === '') {
@@ -2176,6 +2180,38 @@
     }
 
     // --- 5. 분석 계산 로직 ---
+    function getWeightRecoveryAverages(records) {
+        // 뒤에서부터 읽으며 각 기록보다 작거나 같은 첫 뒤쪽 기록을 찾습니다.
+        const nextAtOrBelow = [];
+        let totalDays = 0, count = 0, largeGainDays = 0, largeGainCount = 0;
+        for (let i = records.length - 1; i >= 0; i--) {
+            const before = records[i];
+            while (nextAtOrBelow.length && records[nextAtOrBelow.at(-1)].weight > before.weight) {
+                nextAtOrBelow.pop();
+            }
+            const restored = records[nextAtOrBelow.at(-1)];
+            if (restored) {
+                const after = records[i + 1];
+                const gain = MathUtil.diff(after.weight, before.weight);
+                if (gain >= 0.5 && isNextCalendarDay(before, after)) {
+                    // 증가 직전의 체중 이하로 돌아온 첫 기록을 사용합니다.
+                    const days = DateUtil.daysBetween(DateUtil.parse(after.date), DateUtil.parse(restored.date));
+                    totalDays += days;
+                    count++;
+                    if (gain >= 1) {
+                        largeGainDays += days;
+                        largeGainCount++;
+                    }
+                }
+            }
+            nextAtOrBelow.push(i);
+        }
+        return {
+            average: count ? totalDays / count : null,
+            largeGainAverage: largeGainCount ? largeGainDays / largeGainCount : null
+        };
+    }
+
     function analyzeRecords(records) {
         if (!records || records.length === 0) return {};
         
@@ -2228,13 +2264,8 @@
             lbmChange = MathUtil.diff(endLbmKg, startLbmKg);
         }
 
-        let maxPlateau = 0, curPlateau = 0;
-        for(let i=1; i<records.length; i++) {
-            if(isNextCalendarDay(records[i-1], records[i])
-                && Math.abs(MathUtil.diff(records[i].weight, records[i-1].weight)) < 0.2) curPlateau++;
-            else curPlateau = 0;
-            if(curPlateau > maxPlateau) maxPlateau = curPlateau;
-        }
+        const plateau = calcPlateauStatus(records);
+        const recovery = getWeightRecoveryAverages(records);
 
         const totalLost = MathUtil.diff(AppState.settings.startWeight, current);
         const hMeter = AppState.settings.height / 100;
@@ -2324,12 +2355,24 @@
             stdDev: stdDev,
             cv: cv,
             fatChange, lbmChange,
-            maxPlateau,
+            plateau, recovery,
             totalLost, bmi, rate7, rate30, weeklyComp, monthlyComp, weeklyAvgLoss
         };
     }
 
     // --- 6. 통계 렌더링 ---
+    function getGoalProgress(current, hasRecords) {
+        const targetLoss = MathUtil.diff(AppState.settings.startWeight, AppState.settings.goal1);
+        const remaining = Math.max(0, MathUtil.diff(current, AppState.settings.goal1));
+        const achieved = hasRecords && remaining === 0;
+        const lost = MathUtil.diff(AppState.settings.startWeight, current);
+        return {
+            remaining, achieved, lost,
+            percent: achieved ? 100 : targetLoss > 0 ? MathUtil.clamp(lost / targetLoss * 100, 0, 100) : 0,
+            remainingPercent: targetLoss > 0 ? remaining / targetLoss * 100 : achieved ? 0 : null
+        };
+    }
+
     function renderStats(s) {
         const hasRecords = AppState.records.length > 0;
         const currentW = s.current !== undefined ? s.current : AppState.settings.startWeight;
@@ -2340,27 +2383,15 @@
         totalLostEl.innerText = `${totalLost}kg`;
         DomUtil.setTextColor(totalLostEl, totalLost > 0 ? 'primary' : (totalLost < 0 ? 'danger' : 'default'));
 
-        let pct = 0;
-        const totalGap = MathUtil.diff(AppState.settings.startWeight, AppState.settings.goal1);
-        const currentGap = MathUtil.diff(AppState.settings.startWeight, currentW);
-        if(Math.abs(totalGap) > 0.01) {
-             pct = (currentGap / totalGap) * 100;
-        }
-        
-        const displayPct = MathUtil.clamp(pct, 0, 100);
-        AppState.getEl('progressPercent').innerText = displayPct.toFixed(1) + '%';
-        
-        const remaining = MathUtil.diff(currentW, AppState.settings.goal1);
-        const remainingDisplay = AppState.getEl('remainingWeightDisplay');
-        remainingDisplay.innerText = `${remaining > 0 ? remaining : 0}kg`;
-        DomUtil.setTextColor(remainingDisplay, remaining <= 0 ? 'secondary' : 'default');
+        const progress = getGoalProgress(currentW, hasRecords);
+        AppState.getEl('progressPercent').innerText = progress.percent.toFixed(1) + '%';
 
-        let remainingPct = 0;
-        if(totalGap !== 0) {
-            remainingPct = (remaining / totalGap * 100);
-            if(remainingPct < 0) remainingPct = 0;
-        }
-        AppState.getEl('remainingPercentDisplay').innerText = `${remainingPct.toFixed(1)}%`;
+        const remainingDisplay = AppState.getEl('remainingWeightDisplay');
+        remainingDisplay.innerText = `${progress.remaining}kg`;
+        DomUtil.setTextColor(remainingDisplay, progress.achieved ? 'secondary' : 'default');
+
+        AppState.getEl('remainingPercentDisplay').innerText = progress.remainingPercent === null
+            ? '—' : `${progress.remainingPercent.toFixed(1)}%`;
 
         const heightM = AppState.settings.height / 100;
         const bmi = s.bmi !== undefined ? s.bmi : (heightM > 0 ? currentW / (heightM * heightM) : 0);
@@ -2379,7 +2410,7 @@
         const percentLost = ((AppState.settings.startWeight - currentW) / AppState.settings.startWeight * 100);
         AppState.getEl('percentLostDisplay').innerText = `(시작 체중 대비 ${percentLost > 0 ? '-' : '+'}${Math.abs(percentLost).toFixed(1)}%)`;
 
-        updateProgressBar(currentW, totalLost, pct, remaining);
+        updateProgressBar(currentW, progress);
 
         AppState.getEl('streakDisplay').innerText = (s.maxStreak || 0) + '일';
         AppState.getEl('successRateDisplay').innerText = s.successRate != null ? s.successRate + '%' : '-';
@@ -2458,21 +2489,9 @@
         const wClass = CONFIG.WEIGHT_CLASSES.find(c => currentW >= c.min);
         AppState.getEl('weightClassDisplay').innerText = wClass ? wClass.name : '미분류';
 
-        let recoveries = [];
-        for(let i=1; i<AppState.records.length-1; i++) {
-            if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
-            if(diff >= 0.5) { 
-                const baseWeight = AppState.records[i-1].weight;
-                for(let j=i+1; j<AppState.records.length; j++) {
-                    if(AppState.records[j].weight <= baseWeight) {
-                        recoveries.push(DateUtil.daysBetween(DateUtil.parse(AppState.records[i].date), DateUtil.parse(AppState.records[j].date)));
-                        break;
-                    }
-                }
-            }
-        }
-        AppState.getEl('recoveryScoreDisplay').innerText = recoveries.length > 0 ? (recoveries.reduce((a,b)=>a+b, 0) / recoveries.length).toFixed(1) + '일' : '-';
+        const recoveryAverage = s.recovery.average;
+        AppState.getEl('recoveryScoreDisplay').innerText = recoveryAverage === null
+            ? '-' : `${recoveryAverage.toFixed(1)}일`;
 
         if(lastRec && lastRec.fat) {
             const lbm = lastRec.weight * (1 - lastRec.fat/100);
@@ -2858,7 +2877,7 @@
         // --- 공통 변수 정의 (추가된 로직용) ---
         const totalLost = s.totalLost || 0;
         const current = s.current || 0;
-        const maxPlateau = s.maxPlateau || 0;
+        const maxPlateau = s.plateau.longest;
         const lastRec = s.lastRec || {};
         const dayNames = ['일','월','화','수','목','금','토'];
         const hasLastDailyChange = AppState.records.length >= 2
@@ -3029,7 +3048,6 @@
         }
 
         // 12. 최장 정체기 (Longest Plateau)
-        // let maxPlateau = 0; // 상단에서 공통 변수로 선언됨
         let currPlateau = 0;
         let localMaxPlateau = 0; // 변수명 충돌 방지
         for(let i=1; i<AppState.records.length; i++) {
@@ -3129,12 +3147,12 @@
              htmlLines.push(`<li class="insight-item text-danger"><span class="insight-label">📉 손절매(Stop Loss) 제안:</span> "최근 3일 연속 증량 중이며 총 +${gainSum.toFixed(1)}kg입니다. 통계적으로 오늘 식단을 조절하지 않으면 2주 전 체중으로 복귀할 확률이 높습니다."</li>`);
         }
 
-        // 20. 가짜 정체기 판별 (Fake Plateau)
-        if(maxPlateau >= 7 && isConsecutiveDailyRecordRange(AppState.records.slice(-7))) {
-            const last7 = AppState.records.slice(-7);
-            const trend = last7[last7.length-1].weight - (last7.reduce((a,b)=>a+b.weight,0)/7);
-            if(Math.abs(last7[0].weight - last7[6].weight) < 0.2 && trend < 0) {
-                 htmlLines.push(`<li class="insight-item"><span class="insight-label">💊 가짜 정체기 판별:</span> "체중은 그대로지만, 7일 평균선은 미세하게 우하향 중입니다. 이것은 정체기가 아니라 '계단식 하락' 직전의 구간일 수 있습니다. 포기하지 마세요."</li>`);
+        const recentEight = AppState.records.slice(-8);
+        if (s.plateau.current >= 7 && recentEight.length === 8) {
+            const previousAverage = MathUtil.mean(recentEight.slice(0, 7).map(record => record.weight));
+            const latestAverage = MathUtil.mean(recentEight.slice(1).map(record => record.weight));
+            if (MathUtil.round(previousAverage - latestAverage, 2) > 0) {
+                htmlLines.push(`<li class="insight-item"><span class="insight-label">📉 7일 이동평균:</span> 직전 7일 평균보다 ${(previousAverage - latestAverage).toFixed(2)}kg 낮습니다.</li>`);
             }
         }
 
@@ -3153,23 +3171,8 @@
         }
 
         // 23. 치팅 회복력 (Cheating Resilience)
-        if (recoveries.length > 2) {
-             let recDurations = [];
-             for(let i=1; i<AppState.records.length-1; i++) {
-                 if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-                 if(AppState.records[i].weight >= AppState.records[i-1].weight + 1.0) { 
-                     for(let j=i+1; j<AppState.records.length; j++) {
-                         if(AppState.records[j].weight <= AppState.records[i-1].weight) {
-                             recDurations.push(DateUtil.daysBetween(DateUtil.parse(AppState.records[i].date), DateUtil.parse(AppState.records[j].date)));
-                             break;
-                         }
-                     }
-                 }
-             }
-             if(recDurations.length > 0) {
-                 const avgRecDays = recDurations.reduce((a,b)=>a+b,0) / recDurations.length;
-                 htmlLines.push(`<li class="insight-item"><span class="insight-label">🍔 치팅 회복력:</span> "폭식(급격한 증량) 후 원상 복구하는데 평균 <strong>${avgRecDays.toFixed(1)}일</strong>이 걸립니다."</li>`);
-             }
+        if (recoveries.length > 2 && s.recovery.largeGainAverage !== null) {
+            htmlLines.push(`<li class="insight-item"><span class="insight-label">🍔 치팅 회복력:</span> 하루 1kg 이상 증가한 뒤 이전 체중으로 돌아온 기록은 평균 <strong>${s.recovery.largeGainAverage.toFixed(1)}일</strong>이 걸렸습니다.</li>`);
         }
 
         // 24. 거북이 vs 토끼 진단 (Turtle vs Rabbit - New Logic)
@@ -3230,7 +3233,7 @@
         }
 
         // 28. 현재 유지 구간은 과거 최장 구간이 아닌 마지막 연속 기록으로 판정합니다.
-        const currentPlateau = calcPlateauStatus().current;
+        const currentPlateau = s.plateau.current;
         if (currentPlateau >= 10) {
              htmlLines.push(`<li class="insight-item"><span class="insight-label">💡 최근 체중 유지 구간:</span> "최근 ${currentPlateau + 1}개 연속 기록에서 하루 체중 변화가 0.2kg 미만이었습니다. 체중 기록만으로 변화의 원인을 판단할 수는 없습니다."</li>`);
         }
@@ -3822,7 +3825,7 @@
         rows.push(`<tr><td>제지방량 변화</td><td>${s.lbmChange ? s.lbmChange.toFixed(1) + 'kg' : '-'}</td></tr>`);
         rows.push(`<tr><td>최대 일일 감량</td><td>${s.maxDrop}kg</td></tr>`);
         rows.push(`<tr><td>최대 일일 증량</td><td>${s.maxGain}kg</td></tr>`);
-        rows.push(`<tr><td>최장 정체기</td><td>${s.maxPlateau}일</td></tr>`);
+        rows.push(`<tr><td>최장 정체기</td><td>${s.plateau.longest}일</td></tr>`);
         
         table.innerHTML = rows.join('');
     }
@@ -3970,11 +3973,7 @@
         if(mfBody) mfBody.innerHTML = fatRows.length ? fatRows.join('') : '<tr><td colspan="3">체지방 데이터 부족</td></tr>';
     }
 	
-    function updateProgressBar(current, lost, percent, remaining) {
-        let visualPercent = percent;
-        if(visualPercent < 0) visualPercent = 0;
-        if(visualPercent > 100) visualPercent = 100;
-
+    function updateProgressBar(current, { lost, percent, remaining, remainingPercent, achieved }) {
         AppState.getEl('labelStart').innerText = `시작: ${AppState.settings.startWeight}kg`;
         AppState.getEl('labelGoal').innerText = `목표: ${AppState.settings.goal1}kg`;
 
@@ -3982,25 +3981,14 @@
         const emoji = AppState.getEl('progressEmoji');
         const text = AppState.getEl('progressText');
 
-        fill.style.width = `${visualPercent}%`;
-        emoji.style.right = `${visualPercent}%`;
-        text.style.right = `${visualPercent}%`;
-
-        const displayLost = Math.abs(lost).toFixed(1);
-        const displayPercent = percent.toFixed(1);
-        const safeRemain = remaining > 0 ? remaining : 0;
-        
-        let remainPercentVal = 100 - percent;
-        if (safeRemain <= 0) remainPercentVal = 0;
-        const displayRemainPercent = remainPercentVal.toFixed(1);
-
-        let statusMsg = "";
-        if (remaining <= 0) statusMsg = "🎉 목표 달성!";
+        fill.style.width = `${percent}%`;
+        emoji.style.right = `${percent}%`;
+        text.style.right = `${percent}%`;
 
         text.innerHTML = `
-            <strong>${current.toFixed(1)}kg</strong> ${statusMsg}<br>
-            감량: ${displayLost}kg (${displayPercent}%)<br>
-            남은: ${safeRemain}kg (${displayRemainPercent}%)
+            <strong>${current.toFixed(1)}kg</strong> ${achieved ? '🎉 목표 달성!' : ''}<br>
+            ${lost < 0 ? '증량' : '감량'}: ${Math.abs(lost).toFixed(1)}kg · 진행 ${percent.toFixed(1)}%<br>
+            남은: ${remaining}kg${remainingPercent === null ? '' : ` (${remainingPercent.toFixed(1)}%)`}
         `;
     }
 
@@ -4248,20 +4236,15 @@
         return { meanAbsDiff, diffStd, spikeCount, largestGain, largestDrop, status };
     }
 
-    function calcPlateauStatus() {
-        if (AppState.records.length < 2) return { current: 0, longest: 0, label: '데이터 부족' };
-        let current = 0;
-        for (let i = AppState.records.length - 1; i > 0; i--) {
-            const diff = Math.abs(AppState.records[i].weight - AppState.records[i - 1].weight);
-            if (isNextCalendarDay(AppState.records[i - 1], AppState.records[i]) && diff < 0.2) current++;
-            else break;
-        }
-        let longest = 0, run = 0;
-        for (let i = 1; i < AppState.records.length; i++) {
-            const diff = Math.abs(AppState.records[i].weight - AppState.records[i - 1].weight);
-            if (isNextCalendarDay(AppState.records[i - 1], AppState.records[i]) && diff < 0.2) run++;
-            else run = 0;
-            longest = Math.max(longest, run);
+    function calcPlateauStatus(records) {
+        if (records.length < 2) return { current: 0, longest: 0, label: '데이터 부족' };
+        let current = 0, longest = 0;
+        for (let i = 1; i < records.length; i++) {
+            const previous = records[i - 1];
+            const next = records[i];
+            const diff = Math.abs(MathUtil.diff(next.weight, previous.weight));
+            current = isNextCalendarDay(previous, next) && diff < 0.2 ? current + 1 : 0;
+            longest = Math.max(longest, current);
         }
         let label = '정체 아님';
         if (current >= 14) label = '장기 정체 가능성';
@@ -4357,9 +4340,7 @@
         const totalChangeFromStart = current - startWeight;
         const totalLost = startWeight - current;
         const percentFromStart = startWeight ? (totalLost / startWeight) * 100 : 0;
-        const targetGap = startWeight - goalWeight;
-        const progressPct = targetGap ? MathUtil.clamp((startWeight - current) / targetGap * 100, 0, 100) : 0;
-        const remaining = Math.max(0, current - goalWeight);
+        const { percent: progressPct, remaining } = getGoalProgress(current, true);
         const firstDate = DateUtil.parse(first.date);
         const lastDate = DateUtil.parse(last.date);
         const spanDays = Math.max(1, Math.round(DateUtil.daysBetween(firstDate, lastDate)) + 1);
@@ -4370,7 +4351,7 @@
         const m90 = calcWindowMetric(90);
         const quality = calcRecordingQuality();
         const volatility = calcVolatility();
-        const plateau = calcPlateauStatus();
+        const plateau = s.plateau;
         const weekday = calcWeekdayPattern();
         const bodyComp = calcBodyCompositionContext();
         const forecast = calcForecastContext(current, goalWeight);

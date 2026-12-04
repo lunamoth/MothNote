@@ -1326,7 +1326,8 @@ const handleItemActionClick = async (button, id, type) => {
 // [버그 수정] 클릭 시 즉시 키보드 탐색이 가능하도록 포커스를 설정합니다.
 const handleListClick = async (e, type) => {
     const li = getClosestElement(e.target, '.item-list-entry');
-    if (!li) return;
+    // 이름 편집기 안에서 커서를 옮기는 클릭은 목록 탐색으로 처리하지 않습니다.
+    if (!li || getClosestElement(e.target, '.item-name[contenteditable="true"]')) return;
     const id = li.dataset.id;
     const actualType = li.dataset.type || type;
     const actionBtn = getClosestElement(e.target, '.icon-button');
@@ -1343,7 +1344,9 @@ const handleListClick = async (e, type) => {
             // 날씨/습관/식단 iframe이 열린 상태에서도 폴더 선택은 노트 화면으로
             // 이동하는 명시적인 탐색 동작이어야 합니다.
             _closeAllIFrames();
-            requestAnimationFrame(() => folderList?.focus());
+            requestAnimationFrame(() => {
+                if (!state.renamingItemId && state.activeFolderId === id) folderList?.focus();
+            });
         }
     } else if (type === CONSTANTS.ITEM_TYPE.NOTE) {
         // 휴지통은 삭제된 폴더와 노트를 같은 목록에 표시합니다. 폴더 행을 노트로
@@ -1352,7 +1355,11 @@ const handleListClick = async (e, type) => {
         const targetNoteId = actualType === CONSTANTS.ITEM_TYPE.NOTE ? id : null;
         const changed = await changeActiveNote(targetNoteId);
         // 노트 리스트도 동일하게 수정하여 일관성을 유지합니다.
-        if (changed) requestAnimationFrame(() => li.isConnected ? li.focus() : noteList?.focus());
+        if (changed) requestAnimationFrame(() => {
+            if (state.renamingItemId || state.activeNoteId !== targetNoteId) return;
+            if (li.isConnected) li.focus();
+            else noteList?.focus();
+        });
     }
 };
 
@@ -1639,6 +1646,7 @@ const setupNoteToFolderDrop = () => {
     });
 };
 const _focusAndScrollToListItem = (listElement, itemId) => {
+    if (state.renamingItemId) return;
     // [BUG FIX] DOMException 방지를 위해 CSS.escape()를 사용하여 ID를 안전하게 만듭니다.
     const safeItemId = escapeCssAttributeValue(itemId);
     const itemEl = listElement.querySelector(`[data-id="${safeItemId}"]`);
@@ -1690,7 +1698,8 @@ const _navigateList = async (type, direction) => {
 };
 const handleListKeyDown = async (e, type) => {
     // 이름 입력 요소에서 버블링된 조합 키도 목록 이동으로 처리하지 않습니다.
-    if (e.isComposing || e.keyCode === 229) return;
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229
+        || getClosestElement(e.target, '.item-name[contenteditable="true"]')) return;
     if (state.renamingItemId && (e.key === 'ArrowUp' || e.key === 'ArrowDown')) { e.preventDefault(); return; }
     if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
         e.preventDefault();
@@ -1751,7 +1760,11 @@ const handleGlobalKeyDown = async (e) => {
         }
     }
 };
-const handleRename = (e, type) => { const li = getClosestElement(e.target, '.item-list-entry'); if (li) startRename(li, type); };
+const handleRename = (e, type) => {
+    if (getClosestElement(e.target, '.icon-button')) return;
+    const li = getClosestElement(e.target, '.item-list-entry');
+    if (li) void startRename(li, type);
+};
 const setupSplitter = (splitterId, cssVarName, settingsKey, sliderElement, inputElement) => {
     const splitter = document.getElementById(splitterId);
     if (!splitter) return;

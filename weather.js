@@ -50,6 +50,19 @@
         return element && typeof element.closest === 'function' ? element.closest(selector) : null;
     };
 
+    // ResizeObserver 알림 안에서 DOM 크기를 바꾸면 같은 렌더링 단계에서
+    // 다시 관찰 알림이 생길 수 있습니다. 프레임당 한 번만 레이아웃을 갱신합니다.
+    function scheduleLayoutUpdate(update) {
+        let frame = null;
+        return () => {
+            if (frame !== null) return;
+            frame = requestAnimationFrame(() => {
+                frame = null;
+                update();
+            });
+        };
+    }
+
     const clearWeatherCaches = () => {
         try {
             localStorage.removeItem(CONFIG.WEATHER_DETAIL_CACHE_KEY);
@@ -1014,6 +1027,13 @@
         return null;
     }
 
+    function getSevereWeatherCode(current, hourly, startIndex, hours) {
+        const currentCode = toFiniteNumber(current?.weather_code ?? current?.weathercode);
+        const codes = [currentCode, ...getNextHourlyNumbers(hourly, 'weather_code', startIndex, hours)];
+        return codes.find(code => THUNDERSTORM_CODES.has(code))
+            ?? codes.find(code => code === 82) ?? null;
+    }
+
     function getOutdoorActivityAdvice(uv, gust, weatherCode, air) {
         const uvValue = toFiniteNumber(uv);
         const gustValue = toFiniteNumber(gust);
@@ -1247,6 +1267,9 @@
         const humidity = toFiniteNumber(current?.relative_humidity_2m ?? getHourlyValue(hourly, 'relative_humidity_2m', startIndex));
         const minVisibility = minNextHourly(hourly, 'visibility', startIndex, 12);
 
+        const severeWeatherCode = getSevereWeatherCode(current, hourly, startIndex, 24);
+        if (THUNDERSTORM_CODES.has(severeWeatherCode)) risks.push({ label: '뇌우', severity: 3 });
+        else if (severeWeatherCode === 82) risks.push({ label: '강한 소나기', severity: 3 });
         if ((toFiniteNumber(maxRainProb) ?? 0) >= 65 || (toFiniteNumber(rainSum24) ?? 0) >= 5) risks.push({ label: `강수 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 3 });
         else if ((toFiniteNumber(maxRainProb) ?? 0) >= 40 || (toFiniteNumber(rainSum24) ?? 0) > 0) risks.push({ label: `비 가능성 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 2 });
         if (maxGust >= 50) risks.push({ label: `돌풍 ${formatWithUnit(maxGust, 0, ' km/h')}`, severity: 3 });
@@ -1259,7 +1282,7 @@
         if (diurnalRange !== null && diurnalRange >= 10) risks.push({ label: `일교차 ${formatWithUnit(diurnalRange, 1, '°C')}`, severity: 2 });
         if (humidity !== null && humidity >= 85) risks.push({ label: `높은 습도 ${formatWithUnit(humidity, 0, '%')}`, severity: 1 });
         if (minVisibility !== null && minVisibility < 5000) risks.push({ label: `시정 저하`, severity: minVisibility < 1000 ? 3 : 2 });
-        if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m'], 24)
+        if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)
             || !hasCompleteHourlyWindow(hourly, ['visibility'], startIndex, 12)) {
             risks.push({ label: '기상 자료 확인', severity: 1 });
         }
@@ -1363,7 +1386,7 @@
         else if (air.hasAirQualityWarning) action = '대기질 주의 신호가 있어 외출 전 대기질을 확인하고 야외활동 강도를 조절하는 것이 좋습니다.';
         else if ((toFiniteNumber(air.uvValue) ?? 0) >= 6) action = `낮 시간대 ${uvText} 신호가 있어 자외선 차단을 챙기세요.`;
         else if (!air.hasAirQualityAssessment || toFiniteNumber(air.uvValue) === null) action = '대기질 또는 자외선 자료가 부족해 외출 적합 여부를 판단할 수 없습니다. 외출 전 최신 정보를 확인해 주세요.';
-        else if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m'], 24)
+        else if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)
             || !hasCompleteHourlyWindow(hourly, ['visibility'], startIndex, 12)) {
             action = '일부 시간대의 기상 자료가 부족해 외출 적합 여부를 판단할 수 없습니다. 외출 전 최신 예보를 확인해 주세요.';
         }
@@ -1438,12 +1461,12 @@
         const maxRainProb = maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 12);
         const minVisibility = minNextHourly(hourly, 'visibility', startIndex, 12);
         const maxGust = maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 12);
-        const code = Number(current?.weathercode ?? current?.weather_code);
-        if (THUNDERSTORM_CODES.has(code)) return { tag: '뇌우 주의', tone: 'danger', text: '뇌우 신호가 있어 이동 시 실시간 기상 알림과 도로 상황을 확인하는 편이 안전합니다.' };
+        const code = getSevereWeatherCode(current, hourly, startIndex, 12);
+        if (THUNDERSTORM_CODES.has(code)) return { tag: '뇌우 주의', tone: 'danger', text: '현재 또는 가까운 12시간에 뇌우 신호가 있습니다. 이동 전 실시간 기상 알림과 도로 상황을 확인하세요.' };
         if ((toFiniteNumber(minVisibility) ?? Infinity) < 1000) return { tag: '시야 매우 낮음', tone: 'danger', text: `가까운 12시간 최저 시정이 ${formatWithUnit(minVisibility, 0, ' m')} 수준입니다. 운전 시 감속과 차간거리 확보가 필요합니다.` };
         if (code === 82) return { tag: '강한 소나기', tone: 'warn', text: '강한 소나기 신호가 있습니다. 이동 전 시간별 강수와 도로 상황을 확인하세요.' };
         if ((toFiniteNumber(maxRainProb) ?? 0) >= 60 || (toFiniteNumber(maxGust) ?? 0) >= 45 || (toFiniteNumber(minVisibility) ?? Infinity) < 5000) return { tag: '이동 주의', tone: 'warn', text: `강수확률 ${formatWithUnit(maxRainProb, 0, '%')}, 돌풍 ${formatWithUnit(maxGust, 1, ' km/h')}, 최저 시정 ${formatWithUnit(minVisibility, 0, ' m')}를 확인하세요.` };
-        if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'wind_gusts_10m', 'visibility'], 12)) return { tag: '자료 확인', tone: 'info', text: '가까운 12시간의 강수·돌풍·시정 자료가 일부 부족해 이동 조건을 판단할 수 없습니다. 최신 예보를 확인해 주세요.' };
+        if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'wind_gusts_10m', 'visibility', 'weather_code'], 12)) return { tag: '자료 확인', tone: 'info', text: '가까운 12시간의 날씨·강수·돌풍·시정 자료가 일부 부족해 이동 조건을 판단할 수 없습니다. 최신 예보를 확인해 주세요.' };
         return { tag: '이동 무난', tone: 'good', text: '강수, 강풍, 시정 저하 신호가 크지 않아 일반적인 이동은 대체로 무난합니다.' };
     }
 
@@ -1563,7 +1586,10 @@
         }
         return fields.every(field => Array.isArray(hourly[field])
             && Array.from({ length: hours }, (_, n) => hourly[field][startIndex + n])
-                .every(value => toFiniteNumber(value) !== null));
+                .every(value => {
+                    const number = toFiniteNumber(value);
+                    return number !== null && (field !== 'weather_code' || Object.hasOwn(CONFIG.WMO_MAP, number));
+                }));
     }
 
     function hasCompleteForecastWindow(hourly, currentTime, fields, hours) {
@@ -1935,10 +1961,11 @@
         const minApparent = minNextHourlyEntry(hourly, 'apparent_temperature', startIndex, 24);
         const outdoorGusts = [maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24), current.wind_gusts_10m]
             .map(toFiniteNumber).filter((value) => value !== null);
-        let outdoor = getOutdoorActivityAdvice(air.uvValue, outdoorGusts.length ? Math.max(...outdoorGusts) : null, current.weathercode ?? current.weather_code, air);
+        const outdoorCode = getSevereWeatherCode(current, hourly, startIndex, 24) ?? current.weathercode ?? current.weather_code;
+        let outdoor = getOutdoorActivityAdvice(air.uvValue, outdoorGusts.length ? Math.max(...outdoorGusts) : null, outdoorCode, air);
         if (outdoor.tone === 'good'
-            && !hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m'], 24)) {
-            outdoor = { tag: '자료 확인', tone: 'info', text: '일부 시간대의 강수·돌풍 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 예보를 확인해 주세요.' };
+            && !hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)) {
+            outdoor = { tag: '자료 확인', tone: 'info', text: '일부 시간대의 날씨·강수·돌풍 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 예보를 확인해 주세요.' };
         }
         if (outdoor.tone === 'good' && ((maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 24) ?? 0) >= 65)) {
             outdoor = { tag: '강수 주의', tone: 'warn', text: '앞으로 24시간 중 강수확률이 높은 시간대가 있습니다. 외출 전 시간별 예보를 확인해 주세요.' };
@@ -2359,8 +2386,8 @@
         Chart.defaults.color = chartColors.primaryTextColor;
         Chart.defaults.borderColor = chartColors.borderColor;
 
-        _appState.hourlyTempChartInstance = new Chart(ctx, { type: 'line', data: { labels: chartLabels, datasets: [ createChartDatasetOptions('hourlyTemp', chartColors, ctx, '온도 (°C)', chartTemps), createChartDatasetOptions('hourlyPrecip', chartColors, ctx, '강수 확률 (%)', chartPrecipProbs) ] }, options: { ...baseOptions, scales: { x: { ...baseOptions.scales.x, type: 'category'}, yTemp: { ...baseOptions.scales.y, type: 'linear', position: 'left', title: { display: true, text: '온도 (°C)', color: chartColors.primaryTextColor, font: {size: 14, weight: '500', family: chartColors.fontFamily}}, ticks: { ...baseOptions.scales.y.ticks, callback: value => `${value}°C`}}, yPrecip: { ...baseOptions.scales.y, type: 'linear', position: 'right', min: 0, max: 100, title: { display: true, text: '강수 확률 (%)', color: chartColors.primaryTextColor, font: {size: 14, weight: '500', family: chartColors.fontFamily}}, ticks: { ...baseOptions.scales.y.ticks, callback: value => `${value}%`}, grid: { ...baseOptions.scales.y.grid, drawOnChartArea: false }} }, interaction: { mode: 'nearest', axis: 'x', intersect: false } } });
         DOM.hourlyModal.classList.add(CONFIG.MODAL_ACTIVE_CLASS);
+        _appState.hourlyTempChartInstance = new Chart(ctx, { type: 'line', data: { labels: chartLabels, datasets: [ createChartDatasetOptions('hourlyTemp', chartColors, ctx, '온도 (°C)', chartTemps), createChartDatasetOptions('hourlyPrecip', chartColors, ctx, '강수 확률 (%)', chartPrecipProbs) ] }, options: { ...baseOptions, scales: { x: { ...baseOptions.scales.x, type: 'category'}, yTemp: { ...baseOptions.scales.y, type: 'linear', position: 'left', title: { display: true, text: '온도 (°C)', color: chartColors.primaryTextColor, font: {size: 14, weight: '500', family: chartColors.fontFamily}}, ticks: { ...baseOptions.scales.y.ticks, callback: value => `${value}°C`}}, yPrecip: { ...baseOptions.scales.y, type: 'linear', position: 'right', min: 0, max: 100, title: { display: true, text: '강수 확률 (%)', color: chartColors.primaryTextColor, font: {size: 14, weight: '500', family: chartColors.fontFamily}}, ticks: { ...baseOptions.scales.y.ticks, callback: value => `${value}%`}, grid: { ...baseOptions.scales.y.grid, drawOnChartArea: false }} }, interaction: { mode: 'nearest', axis: 'x', intersect: false } } });
     }
 
     // --- WEATHER EFFECTS ---
@@ -3959,10 +3986,14 @@
             setTimeout(() => URL.revokeObjectURL(url), 2000);
         });
 
-        const chartObserver = new ResizeObserver(entries => {
-            if (entries[0].contentRect.width > 0) renderChart();
-        });
-        chartObserver.observe(el('chart'));
+        const scheduleChartResize = scheduleLayoutUpdate(renderChart);
+        if (typeof ResizeObserver === 'function') {
+            new ResizeObserver(([entry]) => {
+                if (entry.contentRect.width > 0) scheduleChartResize();
+            }).observe(el('chart'));
+        } else {
+            window.addEventListener('resize', scheduleChartResize);
+        }
         window.addEventListener('pagehide', () => controller?.abort());
         window.addEventListener('pageshow', event => { if (event.persisted) void loadMonth(); });
 
@@ -4731,10 +4762,18 @@
       const tl=$('timeline'),h=[...$('details').querySelectorAll('[data-hour]')].find(b=>b.dataset.hour===state.inspected);
       if(tl&&h){const tr=tl.getBoundingClientRect(),hr=h.getBoundingClientRect();if(hr.left<tr.left||hr.right>tr.right)scrollToHour(state.inspected,false)}
      }
-     window.addEventListener('resize',()=>{resizeChart();fitDailyCards();revealSelectionOnResize();updateScrollButtons();updateDailyScroll();scheduleReadingBar()});
+     const scheduleForecastResize = scheduleLayoutUpdate(() => {
+      resizeChart();
+      updateDailyScroll();
+      revealSelectionOnResize();
+      updateScrollButtons();
+      scheduleReadingBar();
+     });
+     window.addEventListener('resize', scheduleForecastResize);
      // A font/layout change can shift a chart band even if the viewport width is unchanged.
      if(typeof ResizeObserver==='function'){
-      const dailyLayoutObserver=new ResizeObserver(()=>renderDailyTemperatureGraph());
+      const scheduleDailyGraph = scheduleLayoutUpdate(() => renderDailyTemperatureGraph());
+      const dailyLayoutObserver=new ResizeObserver(scheduleDailyGraph);
       dailyLayoutObserver.observe($('daily'));
      }
      // Keep current-time reference labels accurate while the tab remains open.
@@ -4775,7 +4814,8 @@
       new ResizeObserver(([entry])=>{
        const width=entry.contentRect.width;
        if(width>0&&Math.abs(width-lastWidth)>.1){
-        lastWidth=width;resizeChart();fitDailyCards();revealSelectionOnResize();updateScrollButtons();updateDailyScroll();scheduleReadingBar();
+        lastWidth=width;
+        scheduleForecastResize();
        }else if(width===0)lastWidth=0;
       }).observe(host);
      }

@@ -532,6 +532,8 @@
              border-radius: calc(var(--spacing-unit) * 2); /* 16px */ padding: calc(var(--spacing-unit) * 3); /* 24px */ margin-bottom: calc(var(--spacing-unit) * 4); /* 32px */
              height: 380px;
              position: relative;
+             display: flex;
+             flex-direction: column;
              box-shadow: 0 6px 20px var(--shadow-color);
              transition: background-color 0.3s ease, border-color 0.3s ease, box-shadow 0.3s ease;
         }
@@ -542,7 +544,7 @@
         }
         .weekly-temp-chart-container h2::before { content: "📊"; margin-right: var(--spacing-unit); font-size: 1.1em;} /* 8px */
 
-        #weeklyTempChart { max-height: calc(100% - 50px); }
+        .weekly-temp-chart-plot { position: relative; flex: 1; min-height: 0; }
 
         .forecast-container {
             display: grid;
@@ -5860,7 +5862,7 @@ main{padding:18px 16px 24px}
 
         <section class="weekly-temp-chart-container">
             <h2>주간 최고/최저 기온</h2>
-            <canvas id="weeklyTempChart"></canvas>
+            <div class="weekly-temp-chart-plot"><canvas id="weeklyTempChart"></canvas></div>
         </section>
 
         <main class="forecast-container" id="forecastContainer">
