@@ -749,8 +749,43 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     };
 };
 
-// [아키텍처 리팩토링] loadData에서 localStorage 기반 비상 백업 복구 로직을 완전히 제거하고,
-// chrome.storage.local을 유일한 데이터 소스로 사용하도록 단순화합니다.
+// 주 데이터의 ID 보정과 연결 정보를 함께 저장해야 재시작 후에도 별도로 보관된 초안을 찾을 수 있습니다.
+const preserveEmergencyIdRemaps = ({ sanitizedData, wasSanitized, folderIdUpdateMap, noteIdUpdateMap }) => {
+    const priorJournal = sanitizedData[EMERGENCY_ID_REMAP_FIELD];
+    if (priorJournal) {
+        const folderIds = new Set();
+        const noteIds = new Set();
+        const collectFolder = folder => {
+            folderIds.add(folder.id);
+            for (const note of folder.notes) noteIds.add(note.id);
+        };
+        for (const folder of sanitizedData.folders) collectFolder(folder);
+        for (const item of sanitizedData.trash) {
+            if (getTrashItemKind(item) === CONSTANTS.ITEM_TYPE.FOLDER) collectFolder(item);
+            else noteIds.add(item.id);
+        }
+        const mergePriorRemaps = (entries, targetMap, validIds) => {
+            if (!Array.isArray(entries)) return;
+            for (const pair of entries) {
+                if (!Array.isArray(pair) || pair.length !== 2
+                    || typeof pair[0] !== 'string' || !pair[0]
+                    || typeof pair[1] !== 'string' || !pair[1]) continue;
+                const [previousId, remappedId] = pair;
+                const currentId = targetMap.get(remappedId) || remappedId;
+                if (!targetMap.has(previousId) && validIds.has(currentId)) targetMap.set(previousId, currentId);
+            }
+        };
+        mergePriorRemaps(priorJournal.folders, folderIdUpdateMap, folderIds);
+        mergePriorRemaps(priorJournal.notes, noteIdUpdateMap, noteIds);
+    }
+    if (wasSanitized && (folderIdUpdateMap.size || noteIdUpdateMap.size)) {
+        sanitizedData[EMERGENCY_ID_REMAP_FIELD] = {
+            folders: Array.from(folderIdUpdateMap),
+            notes: Array.from(noteIdUpdateMap)
+        };
+    }
+};
+
 export const loadData = async () => {
     let recoveryMessage = null;
     let authoritativeData = null; // [버그 수정] 데이터 로딩 순서 제어를 위해 변수 위치 변경
@@ -775,10 +810,11 @@ export const loadData = async () => {
                     const hasImportedAppState = Object.prototype.hasOwnProperty.call(importedResult, 'appState')
                         && importedResult.appState !== null
                         && importedResult.appState !== undefined;
+                    const pendingEmergencyBackup = localStorage.getItem(CONSTANTS.LS_KEY_EMERGENCY_CHANGES_BACKUP);
                     const verification = hasImportedAppState
                         ? verifyAndSanitizeLoadedData(
                             JSON.parse(JSON.stringify(importedResult.appState)),
-                            readRecoveryDrafts(localStorage.getItem(CONSTANTS.LS_KEY_EMERGENCY_CHANGES_BACKUP)).noteUpdate
+                            readRecoveryDrafts(pendingEmergencyBackup).noteUpdate
                         )
                         : null;
 
@@ -793,6 +829,7 @@ export const loadData = async () => {
                     // 복구 가능한 ID·메타데이터 문제는 백업을 버리기 전에 영구 저장합니다.
                     // 이 저장이 실패하면 예외가 전파되어 백업과 완료 플래그가 다음 재시도용으로 남습니다.
                     if (verification.wasSanitized) {
+                        if (pendingEmergencyBackup !== null) preserveEmergencyIdRemaps(verification);
                         await storageSet({ appState: verification.sanitizedData });
                     }
                     await storageRemove('appState_backup');
@@ -849,45 +886,7 @@ export const loadData = async () => {
                 loadedNoteIdUpdateMap = verification.noteIdUpdateMap;
                 shouldShowRecoveryNotice = verification.shouldNotify;
 
-                // ID 보정은 주 데이터에 먼저 저장되지만 비상 초안은 별도 저장소에 있습니다.
-                // 그 사이 복구를 취소하거나 앱이 종료되면 다음 시작에는 보정 맵이 사라져
-                // 초안을 원래 노트에 연결할 수 없습니다. 주 데이터와 같은 쓰기에 보정 맵을
-                // 함께 기록하고, 초안이 남아 있는 동안 재시작 시 다시 읽습니다.
-                if (pendingEmergencyBackup !== null) {
-                    const folderIds = new Set();
-                    const noteIds = new Set();
-                    const collectFolder = folder => {
-                        if (folder?.id) folderIds.add(String(folder.id));
-                        for (const note of Array.isArray(folder?.notes) ? folder.notes : []) {
-                            if (note?.id) noteIds.add(String(note.id));
-                        }
-                    };
-                    for (const folder of loadedData.folders) collectFolder(folder);
-                    for (const item of loadedData.trash) {
-                        if (getTrashItemKind(item) === CONSTANTS.ITEM_TYPE.FOLDER) collectFolder(item);
-                        else if (item?.id) noteIds.add(String(item.id));
-                    }
-                    const priorJournal = loadedData[EMERGENCY_ID_REMAP_FIELD];
-                    const mergePriorRemaps = (entries, targetMap, validIds) => {
-                        if (!Array.isArray(entries)) return;
-                        for (const pair of entries) {
-                            if (!Array.isArray(pair) || pair.length !== 2
-                                || typeof pair[0] !== 'string' || !pair[0]
-                                || typeof pair[1] !== 'string' || !pair[1]) continue;
-                            const currentId = targetMap.get(pair[1]) || pair[1];
-                            if (!targetMap.has(pair[0]) && validIds.has(currentId)) targetMap.set(pair[0], currentId);
-                        }
-                    };
-                    mergePriorRemaps(priorJournal?.folders, loadedFolderIdUpdateMap, folderIds);
-                    mergePriorRemaps(priorJournal?.notes, loadedNoteIdUpdateMap, noteIds);
-
-                    if (verification.wasSanitized && (loadedFolderIdUpdateMap.size || loadedNoteIdUpdateMap.size)) {
-                        loadedData[EMERGENCY_ID_REMAP_FIELD] = {
-                            folders: Array.from(loadedFolderIdUpdateMap),
-                            notes: Array.from(loadedNoteIdUpdateMap)
-                        };
-                    }
-                }
+                if (pendingEmergencyBackup !== null) preserveEmergencyIdRemaps(verification);
 
                 if (verification.wasSanitized) {
                     await storageSet({ appState: loadedData });

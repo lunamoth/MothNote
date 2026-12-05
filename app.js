@@ -717,7 +717,7 @@ class Dashboard {
         // 숨겼던 플로팅 액션 버튼 복원
         const markdownToggleBtn = document.getElementById('markdown-toggle-btn');
         const zenModeBtn = document.getElementById('zen-mode-toggle-btn');
-        if (markdownToggleBtn) markdownToggleBtn.style.removeProperty('display');
+        if (markdownToggleBtn) markdownToggleBtn.style.display = findNote(state.activeNoteId).item ? 'flex' : 'none';
         if (zenModeBtn) zenModeBtn.style.removeProperty('display');
     }
 
@@ -1251,14 +1251,14 @@ class Dashboard {
             if (!newFilterDate) return;
 
             const isSameDate = state.dateFilter && toYYYYMMDD(state.dateFilter) === requestedDate;
-            if (searchInput) searchInput.value = '';
 
             if (isSameDate) {
                 // 날짜 필터를 해제할 때 일반 폴더 전환 경로를 사용해야 마지막 선택 노트가
                 // 복원되고 세션도 함께 저장됩니다. 직접 null로 초기화하면 노트가 있어도
                 // 편집기가 빈 상태로 남습니다.
-                await changeActiveFolder(CONSTANTS.VIRTUAL_FOLDERS.ALL.id, { force: true });
+                if (!(await changeActiveFolder(CONSTANTS.VIRTUAL_FOLDERS.ALL.id, { force: true }))) return;
             } else {
+                if (searchInput) searchInput.value = '';
                 this.internalState.currentDate = newFilterDate;
                 const notesOnDate = Array.from(state.noteMap.values())
                     .map(e => e.note)
@@ -1278,6 +1278,7 @@ class Dashboard {
                 saveSession();
                 this.renderCalendar();
             }
+            _closeAllIFrames();
         };
 
         this.dom.calendarGrid.addEventListener('mouseover', e => {
@@ -2034,10 +2035,10 @@ const setupGlobalEventListeners = () => {
     // 데이터 유실 방지를 위해 beforeunload 핸들러 로직 전면 수정
     window.addEventListener('beforeunload', (e) => {
         const isNoteDirty = state.isDirty && state.dirtyNoteId;
-        const isRenaming = !!state.renamingItemId;
+        const renameDraft = getPendingRenameEmergencySnapshot();
 
-        // 저장되지 않은 노트 수정 또는 이름 변경 작업이 진행 중일 때
-        if ((isNoteDirty || isRenaming) && !window.isImporting) {
+        // 저장되지 않은 노트나 실제로 변경된 이름이 있을 때
+        if ((isNoteDirty || renameDraft) && !window.isImporting) {
             const message = '저장되지 않은 변경사항이 있습니다. 정말로 페이지를 나가시겠습니까?';
             e.preventDefault();
             e.returnValue = message;
@@ -2068,33 +2069,12 @@ const setupGlobalEventListeners = () => {
                     });
                 }
 
-                if (isRenaming) {
-                    // 저장 시작 렌더가 편집 DOM을 교체하면 새 DOM에는 이전 이름이 들어갈 수 있습니다.
-                    // input 이벤트가 보존한 최신 초안을 우선 사용하고, 캐시가 없는 구간만 DOM으로 보완합니다.
-                    const cachedRename = getPendingRenameEmergencySnapshot();
-                    if (cachedRename) {
-                        changesToBackup.itemRename = {
-                            ...cachedRename,
-                            capturedAt: Date.now()
-                        };
-                        hasChanges = true;
-                    } else {
-                        // [CRITICAL BUG FIX] DOMException 방지를 위해 CSS.escape()를 사용하여 ID를 안전하게 만듭니다.
-                        const safeRenamingId = escapeCssAttributeValue(state.renamingItemId);
-                        const renamingElement = document.querySelector(`.item-list-entry[data-id="${safeRenamingId}"]`);
-                        const nameSpan = renamingElement?.querySelector('.item-name');
-                        const newName = nameSpan?.textContent?.trim();
-                        // 빈 이름이 아닌 경우에만 백업
-                        if (renamingElement && newName) {
-                            changesToBackup.itemRename = {
-                                id: state.renamingItemId,
-                                type: renamingElement.dataset.type,
-                                newName: newName,
-                                capturedAt: Date.now()
-                            };
-                            hasChanges = true;
-                        }
-                    }
+                if (renameDraft) {
+                    changesToBackup.itemRename = {
+                        ...renameDraft,
+                        capturedAt: Date.now()
+                    };
+                    hasChanges = true;
                 }
                 
                 // 유효한 변경사항은 기존 비상 백업과 항목별로 병합합니다.

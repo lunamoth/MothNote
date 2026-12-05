@@ -4065,7 +4065,8 @@
      function notice(msg){$('notice').hidden=!msg;$('noticeText').textContent=msg??'';}
      function buildURL(){
       const u=new URL('https://api.open-meteo.com/v1/forecast');
-      const params={...coords,hourly:HOURLY.join(','),daily:DAILY.join(','),timezone:'auto',forecast_days:10,past_days:1,wind_speed_unit:'ms',temperature_unit:'celsius',precipitation_unit:'mm'};
+      // 열흘째 오후의 마지막 강수확률은 다음 날 00시 값에 들어 있습니다.
+      const params={...coords,hourly:HOURLY.join(','),daily:DAILY.join(','),timezone:'auto',forecast_days:11,past_days:1,wind_speed_unit:'ms',temperature_unit:'celsius',precipitation_unit:'mm'};
       for(const [k,v] of Object.entries(params))u.searchParams.set(k,String(v));return u;
      }
      function validate(data){
@@ -4138,7 +4139,14 @@
        const h=hoursFor(d).map(x=>x.temperature_2m).filter(finite),a=dailyVal(d,'temperature_2m_min'),b=dailyVal(d,'temperature_2m_max');
        return {min:finite(a)?a:h.length?Math.min(...h):null,max:finite(b)?b:h.length?Math.max(...h):null}
      }
-     function maxVal(arr){const a=arr.filter(finite);return a.length?Math.max(...a):null}
+     function periodPrecipitationProbability(hourly, date, startHour) {
+      const start = date + 'T' + String(startHour).padStart(2, '0') + ':00';
+      const index = getPrecipitationStartIndex(hourly, start);
+      const hours = 12;
+      if (!hasCompleteHourlyWindow(hourly, ['precipitation_probability'], index, hours)) return null;
+      const values = hourly.precipitation_probability.slice(index, index + hours);
+      return values.every(value => finite(value) && value >= 0 && value <= 100) ? Math.max(...values) : null;
+     }
      function representative(hours){
       const codes=new Map();for(const h of hours){if(finite(h.weather_code))codes.set(h.weather_code,(codes.get(h.weather_code)||0)+1)}
       return [...codes.entries()].sort((a,b)=>b[1]-a[1]||b[0]-a[0])[0]?.[0]??null;
@@ -4177,7 +4185,9 @@
         const data=validate(await r.json()),at=Date.now();
         applyData(data,at);
         try{
-         const old=JSON.parse(localStorage.getItem(CACHE)||'null');
+         let old=null;
+         try { old=JSON.parse(localStorage.getItem(CACHE)||'null'); }
+         catch { /* 손상된 캐시는 이번에 검증한 최신 응답으로 교체합니다. */ }
          if(!(old?.at>at&&old.at<=Date.now()))localStorage.setItem(CACHE,JSON.stringify({data,at,lat:LAT,lon:LON}));
          const keys=Object.keys(localStorage).filter(k=>k.startsWith(CACHE_PREFIX)&&k!==CACHE);
          const time=k=>{try{return JSON.parse(localStorage.getItem(k))?.at||0}catch{return 0}};
@@ -4199,7 +4209,10 @@
        const periodsByDate=new Map(state.days.map(d=>{const hours=hoursFor(d);return[d,[hours.filter(h=>h.hour<12),hours.filter(h=>h.hour>=12)]]}));
        const needsLongWeather=state.days.some(d=>periodsByDate.get(d).some(hours=>wxName(representative(hours)).split(/\s+/).length>=3));
        $('daily').innerHTML='<div class="daily-grid'+(needsLongWeather?' long-weather-grid':'')+'" role="group" aria-label="날짜별 예보 선택">'+state.days.map((d,i)=>{
-        const [am,pm]=periodsByDate.get(d),a=representative(am),p=representative(pm),{min,max}=temperaturesByDate.get(d),pa=maxVal(am.map(x=>x.precipitation_probability)),pp=maxVal(pm.map(x=>x.precipitation_probability)),active=d===state.date,delta=Math.round((dayObj(d)-dayObj(today))/86400000),rel=delta===0?'오늘':delta===1?'내일':delta===2?'모레':delta>2?delta+'일 후':weekday(d)+'요일';
+        const [am,pm]=periodsByDate.get(d),a=representative(am),p=representative(pm),{min,max}=temperaturesByDate.get(d);
+        const pa=periodPrecipitationProbability(state.data.hourly,d,0);
+        const pp=periodPrecipitationProbability(state.data.hourly,d,12);
+        const active=d===state.date,delta=Math.round((dayObj(d)-dayObj(today))/86400000),rel=delta===0?'오늘':delta===1?'내일':delta===2?'모레':delta>2?delta+'일 후':weekday(d)+'요일';
         return '<button type="button" class="day '+(active?'active ':'')+(weekday(d)==='토'?'sat':weekday(d)==='일'?'sun':'')+'" style="--day-index:'+(i+1)+'" data-date="'+d+'" aria-pressed="'+active+'" aria-label="'+esc(dayText(d)+', '+rel+', 하루 최저기온 '+fullTemp(min)+', 하루 최고기온 '+fullTemp(max)+', 오전 날씨 '+wxName(a)+', 오후 날씨 '+wxName(p)+', 오전 강수확률 '+percent(pa)+', 오후 강수확률 '+percent(pp))+'"><div class="day-head"><span>'+niceDate(d)+' ('+weekday(d)+')</span><span class="day-name">'+rel+'</span></div><div class="daily-temperature" role="group" aria-label="하루 전체 최저·최고 기온"><span class="daily-temperature-label">하루 기온</span><div class="daily-graph-slot" data-min="'+(finite(min)?min:'')+'" data-max="'+(finite(max)?max:'')+'"><div class="pair temp-pair"><span class="temp-part low" title="하루 전체 최저기온"><small>최저</small><strong>'+temp(min)+'</strong></span><span class="temp-part high" title="하루 전체 최고기온"><small>최고</small><strong>'+temp(max)+'</strong></span></div></div></div><div class="pair periods"><span>오전</span><span>오후</span></div><div class="pair conditions"><div class="wx-period'+wxTone(a)+'" title="'+esc(wxName(a))+'">'+icon(a,true)+'<span class="condition-label">'+esc(wxName(a))+'</span></div><div class="wx-period'+wxTone(p)+'" title="'+esc(wxName(p))+'">'+icon(p,true)+'<span class="condition-label">'+esc(wxName(p))+'</span></div></div><div class="daily-prob"><span class="daily-prob-label">강수확률</span><div class="pair prob-pair"><span class="prob-part'+probabilityClass(pa)+'" title="오전 최대 강수확률"><small class="prob-period">오전</small>'+probabilityValue(pa)+'</span><span class="prob-part'+probabilityClass(pp)+'" title="오후 최대 강수확률"><small class="prob-period">오후</small>'+probabilityValue(pp)+'</span></div></div></button>';
        }).join('')+'</div>';
      }

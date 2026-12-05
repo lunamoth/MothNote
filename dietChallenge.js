@@ -374,13 +374,20 @@
 
     // --- 0.1 유틸리티 (DateUtil, MathUtil, DomUtil) ---
     const DateUtil = {
+        fromParts: (year, month, day) => {
+            if (year < 0 || year >= 100) return new Date(year, month, day);
+            const date = new Date(0);
+            date.setHours(0, 0, 0, 0);
+            date.setFullYear(year, month, day);
+            return date;
+        },
         parse: (str) => {
             if (!str) return null;
-            const parts = str.split('-');
-            return new Date(parts[0], parts[1] - 1, parts[2]);
+            const [year, month, day] = str.split('-').map(Number);
+            return DateUtil.fromParts(year, month - 1, day);
         },
         format: (date) => {
-            const y = date.getFullYear();
+            const y = String(date.getFullYear()).padStart(4, '0');
             const m = String(date.getMonth() + 1).padStart(2, '0');
             const d = String(date.getDate()).padStart(2, '0');
             return `${y}-${m}-${d}`;
@@ -388,9 +395,16 @@
         daysBetween: (d1, d2) => {
             const startDate = d1 instanceof Date ? d1 : new Date(d1);
             const endDate = d2 instanceof Date ? d2 : new Date(d2);
-            const startDay = Date.UTC(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
-            const endDay = Date.UTC(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
-            return (endDay - startDay) / 86400000;
+            // 달력의 월·주 경계가 0~99년이면 Date.UTC()의 1900년 보정을 피합니다.
+            const utcDay = date => {
+                const year = date.getFullYear();
+                const month = date.getMonth();
+                const day = date.getDate();
+                return year >= 0 && year < 100
+                    ? new Date(0).setUTCFullYear(year, month, day)
+                    : Date.UTC(year, month, day);
+            };
+            return (utcDay(endDate) - utcDay(startDate)) / 86400000;
         },
         addDays: (dateStr, days) => {
             const d = DateUtil.parse(dateStr);
@@ -404,7 +418,7 @@
             return inputDate > today;
         },
         getDaysInMonth: (year, month) => {
-            return new Date(year, month + 1, 0).getDate();
+            return DateUtil.fromParts(year, month + 1, 0).getDate();
         },
         addMonthsClamped: (date, months) => {
             const shiftedDate = date instanceof Date ? new Date(date.getTime()) : new Date(date);
@@ -436,7 +450,7 @@
             return weekNo;
         },
         isValidDateString: (str) => {
-            if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str)) return false;
+            if (typeof str !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(str) || Number(str.slice(0, 4)) < 100) return false;
             const parsed = DateUtil.parse(str);
             return parsed instanceof Date && !isNaN(parsed.getTime()) && DateUtil.format(parsed) === str;
         }
@@ -2184,6 +2198,7 @@
         // 뒤에서부터 읽으며 각 기록보다 작거나 같은 첫 뒤쪽 기록을 찾습니다.
         const nextAtOrBelow = [];
         let totalDays = 0, count = 0, largeGainDays = 0, largeGainCount = 0;
+        let saturdayGainDays = 0, saturdayGainCount = 0;
         for (let i = records.length - 1; i >= 0; i--) {
             const before = records[i];
             while (nextAtOrBelow.length && records[nextAtOrBelow.at(-1)].weight > before.weight) {
@@ -2192,12 +2207,19 @@
             const restored = records[nextAtOrBelow.at(-1)];
             if (restored) {
                 const after = records[i + 1];
-                const gain = MathUtil.diff(after.weight, before.weight);
-                if (gain >= 0.5 && isNextCalendarDay(before, after)) {
+                if (after.weight > before.weight && isNextCalendarDay(before, after)) {
                     // 증가 직전의 체중 이하로 돌아온 첫 기록을 사용합니다.
-                    const days = DateUtil.daysBetween(DateUtil.parse(after.date), DateUtil.parse(restored.date));
-                    totalDays += days;
-                    count++;
+                    const afterDate = DateUtil.parse(after.date);
+                    const days = DateUtil.daysBetween(afterDate, DateUtil.parse(restored.date));
+                    if (afterDate.getDay() === 6) {
+                        saturdayGainDays += days;
+                        saturdayGainCount++;
+                    }
+                    const gain = MathUtil.diff(after.weight, before.weight);
+                    if (gain >= 0.5) {
+                        totalDays += days;
+                        count++;
+                    }
                     if (gain >= 1) {
                         largeGainDays += days;
                         largeGainCount++;
@@ -2208,8 +2230,23 @@
         }
         return {
             average: count ? totalDays / count : null,
-            largeGainAverage: largeGainCount ? largeGainDays / largeGainCount : null
+            largeGainAverage: largeGainCount ? largeGainDays / largeGainCount : null,
+            saturdayGainAverage: saturdayGainCount ? saturdayGainDays / saturdayGainCount : null
         };
+    }
+
+    function getWeekendWeightChanges(records) {
+        const weightsByDate = new Map(records.map(({ date, weight }) => [date, weight]));
+        const fridayToMonday = [];
+        let saturdayDefended = false;
+        for (const { date, weight } of records) {
+            if (DateUtil.parse(date).getDay() !== 1) continue;
+            const fridayWeight = weightsByDate.get(DateUtil.addDays(date, -3));
+            if (fridayWeight !== undefined) fridayToMonday.push(weight - fridayWeight);
+            const saturdayWeight = weightsByDate.get(DateUtil.addDays(date, -2));
+            if (saturdayWeight !== undefined && weight <= saturdayWeight) saturdayDefended = true;
+        }
+        return { fridayToMonday, saturdayDefended };
     }
 
     function analyzeRecords(records) {
@@ -2355,7 +2392,7 @@
             stdDev: stdDev,
             cv: cv,
             fatChange, lbmChange,
-            plateau, recovery,
+            plateau, recovery, weekendWeightChanges: getWeekendWeightChanges(records),
             totalLost, bmi, rate7, rate30, weeklyComp, monthlyComp, weeklyAvgLoss
         };
     }
@@ -2578,19 +2615,7 @@
             AppState.getEl('dietCostDisplay').innerText = '-';
         }
 
-        const weekendImpacts = [];
-        for(let i=1; i<AppState.records.length; i++) {
-            const d = DateUtil.parse(AppState.records[i].date);
-            if(d.getDay() === 1) { 
-                const prevFriDate = new Date(d);
-                prevFriDate.setDate(d.getDate() - 3);
-                const prevFriStr = DateUtil.format(prevFriDate);
-                const prevFriRec = AppState.records.find(r => r.date === prevFriStr);
-                if(prevFriRec) {
-                    weekendImpacts.push(AppState.records[i].weight - prevFriRec.weight);
-                }
-            }
-        }
+        const weekendImpacts = s.weekendWeightChanges.fridayToMonday;
         const wImpactEl = AppState.getEl('weekendImpactDisplay');
         if(weekendImpacts.length > 0) {
             const avgImpact = weekendImpacts.reduce((a,b)=>a+b,0) / weekendImpacts.length;
@@ -3189,22 +3214,9 @@
         }
 
         // 25. 주말의 공격
-        const satSpikes = [];
-        for(let i=1; i<AppState.records.length; i++) {
-            if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date);
-            if(d.getDay() === 6 && AppState.records[i].weight > AppState.records[i-1].weight) { // Sat spike
-                 for(let j=i+1; j<AppState.records.length; j++) {
-                     if(AppState.records[j].weight <= AppState.records[i-1].weight) {
-                         satSpikes.push(DateUtil.daysBetween(DateUtil.parse(AppState.records[i].date), DateUtil.parse(AppState.records[j].date)));
-                         break;
-                     }
-                 }
-            }
-        }
-        if (satSpikes.length > 0) {
-            const avgRec = satSpikes.reduce((a,b)=>a+b,0)/satSpikes.length;
-            htmlLines.push(`<li class="insight-item"><span class="insight-label">🕵️ 주말의 공격:</span> " 주로 <strong>토요일</strong>에 체중이 늘어나고, 이를 복구하는 데 평균 <strong>${avgRec.toFixed(1)}일</strong>이 걸립니다. 주말 식단을 조절하면 목표 달성이 빨라집니다."</li>`);
+        const saturdayGainAverage = s.recovery.saturdayGainAverage;
+        if (saturdayGainAverage !== null) {
+            htmlLines.push(`<li class="insight-item"><span class="insight-label">🕵️ 주말의 공격:</span> " 주로 <strong>토요일</strong>에 체중이 늘어나고, 이를 복구하는 데 평균 <strong>${saturdayGainAverage.toFixed(1)}일</strong>이 걸립니다. 주말 식단을 조절하면 목표 달성이 빨라집니다."</li>`);
         }
 
         // 26. 마지막 기록과 최근 평균의 변화
@@ -3473,16 +3485,7 @@
         }
 
         // 50. 주말 방어율 (Weekend Defense Rate)
-        const myWeekendImpacts = [];
-        for(let i=1; i<AppState.records.length; i++) {
-            const d = DateUtil.parse(AppState.records[i].date);
-            if(d.getDay() === 1) { 
-                const prevFriDate = new Date(d); prevFriDate.setDate(d.getDate()-3);
-                const prevFriStr = DateUtil.format(prevFriDate);
-                const friRec = AppState.records.find(r => r.date === prevFriStr);
-                if(friRec) myWeekendImpacts.push(AppState.records[i].weight - friRec.weight);
-            }
-        }
+        const myWeekendImpacts = s.weekendWeightChanges.fridayToMonday;
         if (myWeekendImpacts.length > 4) {
              const defended = myWeekendImpacts.filter(v => v <= 0).length;
              const rate = (defended / myWeekendImpacts.length) * 100;
@@ -5526,7 +5529,7 @@
             }]
         }, {
             scales: {
-                x: { type: 'time', time: { unit: 'month' } },
+                x: { type: 'time', time: { minUnit: 'month' } },
                 y: { beginAtZero: true }
             },
             plugins: { legend: { display: false } }
@@ -5590,7 +5593,7 @@
                 pointRadius: 2
             }]
         }, {
-            scales: { x: { type: 'time', time: { unit: 'month' } } },
+            scales: { x: { type: 'time', time: { minUnit: 'month' } } },
             plugins: { legend: { display: false } }
         }, colors);
 
@@ -5676,7 +5679,7 @@
             ]
         }, {
             scales: {
-                x: { type: 'time', time: { unit: 'month' } },
+                x: { type: 'time', time: { minUnit: 'month' } },
                 y: { stacked: true }
             }
         }, colors);
@@ -6418,7 +6421,7 @@
                 }
             ]
         }, {
-             scales: { x: { type: 'time', time: { unit: 'month' } } },
+             scales: { x: { type: 'time', time: { minUnit: 'month' } } },
              plugins: { legend: { display: false } }
         }, colors);
         updateChartHelper('goalTunnel', ctx, config);
@@ -6610,14 +6613,14 @@
 
     function changeCalendarMonth(offset) {
         const d = AppState.state.calendarViewDate;
-        AppState.state.calendarViewDate = new Date(d.getFullYear(), d.getMonth() + offset, 1);
+        AppState.state.calendarViewDate = DateUtil.fromParts(d.getFullYear(), d.getMonth() + offset, 1);
         renderCalendarView();
     }
 
     function jumpToCalendarDate() {
         const year = parseInt(document.getElementById('calYearSelect').value);
         const month = parseInt(document.getElementById('calMonthSelect').value);
-        AppState.state.calendarViewDate = new Date(year, month, 1);
+        AppState.state.calendarViewDate = DateUtil.fromParts(year, month, 1);
         renderCalendarView();
     }
 
@@ -6632,8 +6635,8 @@
         const year = viewDate.getFullYear();
         const month = viewDate.getMonth();
         
-        const firstDay = new Date(year, month, 1);
-        const lastDay = new Date(year, month + 1, 0);
+        const firstDay = DateUtil.fromParts(year, month, 1);
+        const daysInMonth = DateUtil.getDaysInMonth(year, month);
         
         const dayMap = {};
         AppState.records.forEach(r => {
@@ -6675,12 +6678,12 @@
         
         for(let i=0; i<firstDay.getDay(); i++) html += `<div class="calendar-cell" style="background:transparent;border:none;"></div>`;
         
-        for(let d=1; d<=lastDay.getDate(); d++) {
+        for(let d=1; d<=daysInMonth; d++) {
             const weight = dayMap[d];
             let cls = 'calendar-cell';
             let diffHtml = '';
             
-            const currentDateStr = `${year}-${String(month+1).padStart(2,'0')}-${String(d).padStart(2,'0')}`;
+            const currentDateStr = DateUtil.format(DateUtil.fromParts(year, month, d));
             const targetIdx = AppState.records.findIndex(r => r.date === currentDateStr);
             
             if(targetIdx > 0 && isNextCalendarDay(AppState.records[targetIdx-1], AppState.records[targetIdx])) {
@@ -7258,15 +7261,11 @@
                 }
             });
 
-            for(let i=0; i<AppState.records.length-1; i++) {
-                const d1 = DateUtil.parse(AppState.records[i].date);
-                if(d1.getDay() === 6) { 
-                    const next = AppState.records.find(r => r.date > AppState.records[i].date); 
-                    if(next && DateUtil.parse(next.date).getDay() === 1 && next.weight <= AppState.records[i].weight) {
-                        flags.weekendDef = true; break;
-                    }
-                }
-            }
+            const { fridayToMonday, saturdayDefended } = s.weekendWeightChanges;
+            flags.weekendDef = saturdayDefended;
+            flags.weekendVictory = fridayToMonday.some(change => change <= 0);
+            flags.weekendRuler = flags.weekendVictory;
+            flags.weekendSniper = fridayToMonday.some(change => change < 0);
             
             flags.plateauBreak = hasConsecutivePlateauBreak(AppState.records, 7);
 
@@ -7359,18 +7358,6 @@
             }
             if(rebound && s.current < localMin) flags.phoenix = true;
 
-            for(let i=0; i<AppState.records.length; i++) {
-                 const d = DateUtil.parse(AppState.records[i].date);
-                 if(d.getDay() === 1) { 
-                     const prevFriDate = new Date(d); prevFriDate.setDate(d.getDate()-3);
-                     const prevFriStr = DateUtil.format(prevFriDate);
-                     const friRec = AppState.records.find(r => r.date === prevFriStr);
-                     if(friRec && AppState.records[i].weight < friRec.weight) {
-                         flags.weekendRuler = true; break;
-                     }
-                 }
-            }
-
             let noFatStreak = 0;
             for(let i=0; i<AppState.records.length; i++) {
                 if(!AppState.records[i].fat) noFatStreak++;
@@ -7454,18 +7441,6 @@
                 }
             }
 
-            for(let i=0; i<AppState.records.length; i++) {
-                 const d = DateUtil.parse(AppState.records[i].date);
-                 if(d.getDay() === 1) { 
-                     const prevFriDate = new Date(d); prevFriDate.setDate(d.getDate()-3);
-                     const prevFriStr = DateUtil.format(prevFriDate);
-                     const friRec = AppState.records.find(r => r.date === prevFriStr);
-                     if(friRec && AppState.records[i].weight < friRec.weight) {
-                         flags.weekendSniper = true; break;
-                     }
-                 }
-            }
-
             if(Math.abs(totalLost - 3.14) < 0.05 || s.current.toString().endsWith('.14') || s.current.toString().endsWith('3.14')) {
                 flags.piMiracle = true;
             }
@@ -7493,19 +7468,6 @@
                 }
             }
             
-            // Weekend Victory
-            for(let i=1; i<AppState.records.length; i++) {
-                 const d = DateUtil.parse(AppState.records[i].date);
-                 if(d.getDay() === 1) { 
-                     const prevFriDate = new Date(d); prevFriDate.setDate(d.getDate()-3);
-                     const prevFriStr = DateUtil.format(prevFriDate);
-                     const friRec = AppState.records.find(r => r.date === prevFriStr);
-                     if(friRec && AppState.records[i].weight <= friRec.weight) {
-                         flags.weekendVictory = true; break;
-                     }
-                 }
-            }
-
             // Maintainer Qual
             if(AppState.records.length >= 10) {
                 for(let i=9; i<AppState.records.length; i++) {

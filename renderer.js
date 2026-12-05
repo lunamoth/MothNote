@@ -206,7 +206,7 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     }
 
     if (isBeingRenamed) {
-        nameSpan.textContent = item.title || item.name || '제목 없음';
+        nameSpan.textContent = item.title ?? item.name ?? '';
     } else {
         highlightText(nameSpan, displayName, state.searchTerm);
     }

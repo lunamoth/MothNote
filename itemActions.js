@@ -107,6 +107,12 @@ let pendingRenameDraft = null;
 let pendingRenameEditorElement = null;
 let isStartingRename = false;
 
+const getChangedRenameName = (rawName, originalName) => {
+    const name = String(rawName ?? '');
+    const trimmed = name.trim();
+    return name === originalName || trimmed === originalName ? null : trimmed;
+};
+
 // beforeunload에서는 비동기 이름 변경을 끝낼 수 없습니다. 렌더 도중 편집 DOM이
 // 교체되더라도 input 이벤트가 보존한 최신 초안을 비상 복구에 사용할 수 있게 합니다.
 export const getPendingRenameEmergencySnapshot = () => {
@@ -118,7 +124,7 @@ export const getPendingRenameEmergencySnapshot = () => {
 
     const id = String(pendingRenameDraft.id ?? '');
     const type = pendingRenameDraft.type;
-    const newName = String(pendingRenameDraft.newName ?? '').trim();
+    const newName = getChangedRenameName(pendingRenameDraft.newName, pendingRenameDraft.originalName);
     const isSupportedType = type === CONSTANTS.ITEM_TYPE.FOLDER
         || type === CONSTANTS.ITEM_TYPE.NOTE;
 
@@ -1868,11 +1874,11 @@ const _handleRenameEnd = async (id, type, nameSpan, shouldSave) => {
                 return result;
             }
 
-            const originalName = (type === CONSTANTS.ITEM_TYPE.FOLDER) ? currentItem.name : currentItem.title;
-            const newName = nameSpan.textContent.trim();
+            const originalName = String((type === CONSTANTS.ITEM_TYPE.FOLDER ? currentItem.name : currentItem.title) ?? '');
+            const newName = getChangedRenameName(nameSpan.textContent, originalName);
 
-            if (!shouldSave || newName === originalName) {
-                clearRenameEmergencyBackup(id, type);
+            if (!shouldSave || newName === null) {
+                if (newName !== null) clearRenameEmergencyBackup(id, type);
                 setState({ renamingItemId: null });
                 if (nameSpan) nameSpan.textContent = originalName;
                 result = true;
@@ -2010,8 +2016,8 @@ export const startRename = async (liElement, type) => {
         
         // 상태가 먼저 바뀐 직후 다른 작업이 들어와도 finishPendingRename()이
         // 반드시 이 작업을 인식하도록 Promise를 타이머보다 먼저 생성합니다.
-        const originalName = type === CONSTANTS.ITEM_TYPE.FOLDER ? currentItem.name : currentItem.title;
-        pendingRenameDraft = { id, type, newName: String(originalName ?? '') };
+        const originalName = String((type === CONSTANTS.ITEM_TYPE.FOLDER ? currentItem.name : currentItem.title) ?? '');
+        pendingRenameDraft = { id, type, originalName, newName: originalName };
         pendingRenameEditorElement = null;
         pendingRenamePromise = new Promise(resolve => { resolvePendingRename = resolve; });
         setState({ renamingItemId: id });
@@ -2037,7 +2043,7 @@ export const startRename = async (liElement, type) => {
                     if (pendingRenameDraft?.id === id) {
                         const rawName = String(nameSpan.textContent ?? '');
                         pendingRenameDraft.newName = rawName;
-                        const newName = rawName.trim();
+                        const newName = getChangedRenameName(rawName, originalName);
 
                         if (newName) {
                             persistEmergencyChangesBackupEntry('itemRename', {
@@ -2047,8 +2053,7 @@ export const startRename = async (liElement, type) => {
                                 capturedAt: Date.now()
                             });
                         } else {
-                            // 빈 이름은 정상 커밋 대상이 아닙니다. 직전의 부분 입력이 다음 실행에서
-                            // 되살아나지 않도록 이 이름 변경의 비상 사본만 정리합니다.
+                            // 입력을 지우거나 원래 이름으로 되돌리면 직전의 부분 입력을 정리합니다.
                             clearRenameEmergencyBackup(id, type);
                         }
                     }

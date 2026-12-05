@@ -270,8 +270,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 조합 취소 Escape가 작성 중인 습관 창 전체를 닫지 않게 합니다.
                 if (e.isComposing || e.keyCode === 229) return;
                 if (e.key === 'Escape') {
-                    const visibleModal = document.querySelector('.modal.visible');
+                    // 삭제 확인창은 편집창 위에 표시되므로 최상단부터 닫습니다.
+                    const visibleModal = Array.from(document.querySelectorAll('.modal.visible')).at(-1);
                     if (visibleModal) {
+                        e.preventDefault();
                         this.closeModal(visibleModal);
                     }
                 }
@@ -1263,22 +1265,27 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         // ----- MODAL HANDLERS -----
-        openModal(modalElement) {
+        openModal(modalElement, initialFocus = null) {
+            if (modalElement.classList.contains('visible')) return;
+            modalElement._previousFocus = document.activeElement;
             document.body.style.overflow = 'hidden';
             modalElement.classList.add('visible');
-            this.trapFocus(modalElement);
+            this.trapFocus(modalElement, initialFocus);
         },
 
         closeModal(modalElement) {
             if (modalElement === this.elements.confirmModal) {
                 this.clearPendingConfirmDialog();
             }
-            document.body.style.overflow = '';
             modalElement.classList.remove('visible');
+            if (!document.querySelector('.modal.visible')) document.body.style.overflow = '';
             if (modalElement._focusTrapHandler) {
                 modalElement.removeEventListener('keydown', modalElement._focusTrapHandler);
                 delete modalElement._focusTrapHandler;
             }
+            const previousFocus = modalElement._previousFocus;
+            delete modalElement._previousFocus;
+            if (previousFocus?.isConnected) previousFocus.focus();
         },
 
         openHabitModal(habitId = null) {
@@ -1313,8 +1320,7 @@ document.addEventListener('DOMContentLoaded', () => {
             } else {
                 this.elements.modalTitle.textContent = '새 습관 만들기 💪';
             }
-            this.openModal(this.elements.habitModal);
-            setTimeout(() => this.elements.habitNameInput.focus(), 100);
+            this.openModal(this.elements.habitModal, this.elements.habitNameInput);
         },
         
         openAchievementsModal() { 
@@ -2789,12 +2795,14 @@ document.addEventListener('DOMContentLoaded', () => {
             this.openModal(this.elements.confirmModal);
         },
         
-        trapFocus(modal) {
-            const focusableElements = modal.querySelectorAll(
+        trapFocus(modal, initialFocus) {
+            const focusableElements = Array.from(modal.querySelectorAll(
                 'button, [href], input, select, textarea, [tabindex]:not([tabindex="-1"])'
-            );
-            const firstElement = focusableElements[0];
-            const lastElement = focusableElements[focusableElements.length - 1];
+            )).filter(element => element.tabIndex >= 0 && !element.disabled && element.getClientRects().length > 0);
+            const firstElement = focusableElements[0] ?? modal;
+            const lastElement = focusableElements.at(-1) ?? modal;
+            if (firstElement === modal) modal.tabIndex = -1;
+            (initialFocus ?? firstElement).focus();
 
             const handleKeyDown = (e) => {
                 if (e.isComposing || e.keyCode === 229) return;
