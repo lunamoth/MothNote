@@ -820,6 +820,9 @@ export const loadData = async () => {
 
                     if (!verification || verification.isTopLevelInvalid) {
                         console.warn('Completed import data failed integrity validation. Rolling back to the previous data.');
+                        // 롤백은 주 데이터와 보조 저장소를 차례로 복원합니다. 첫 쓰기 전에
+                        // 진행 상태로 되돌려야 중단 후 재시작 시 복원을 끝까지 다시 실행합니다.
+                        localStorage.setItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS, 'true');
                         await restoreImportBackupPayload(backupPayload);
                         await storageRemove('appState_backup');
                         localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
@@ -2572,8 +2575,7 @@ const exportCurrentData = async (settings) => {
             } : {})
         };
         const dataStr = JSON.stringify(dataToExport, null, 2);
-        const bom = new Uint8Array([0xEF, 0xBB, 0xBF]);
-        const blob = new Blob([bom, dataStr], { type: 'application/json;charset=utf-8' });
+        const blob = new Blob([dataStr], { type: 'application/json;charset=utf-8' });
         const url = URL.createObjectURL(blob);
         
         const now = new Date();

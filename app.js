@@ -85,6 +85,7 @@ const clearDashboardWeatherCache = () => {
 };
 
 const DASHBOARD_WEATHER_CACHE_DURATION_MS = 60 * 60 * 1000;
+const DASHBOARD_WEATHER_REFRESH_CHECK_MS = 5 * 60 * 1000;
 const DASHBOARD_WEATHER_LAST_KNOWN_WARNING_MS = 12 * 60 * 60 * 1000;
 const DASHBOARD_WEATHER_REQUEST_TIMEOUT_MS = 15 * 1000;
 
@@ -687,12 +688,23 @@ class Dashboard {
             }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
         }
         this._setupWeatherViewEvents();
-        this.fetchWeather(); this.renderCalendar(); this._setupCalendarEvents();
+        const refreshVisibleWeather = () => {
+            if (!document.hidden && this.internalState.clockPanelVisible) void this.fetchWeather();
+        };
+        refreshVisibleWeather();
+        const weatherRefreshTimer = setInterval(refreshVisibleWeather, DASHBOARD_WEATHER_REFRESH_CHECK_MS);
+        document.addEventListener('visibilitychange', refreshVisibleWeather);
+        window.addEventListener('online', refreshVisibleWeather);
+        this.renderCalendar(); this._setupCalendarEvents();
         // [기능 추가] 습관 트래커 이벤트 설정
         this._setupHabitTrackerEvents();
         // [기능 추가] 다이어트 챌린지 이벤트 설정
         this._setupDietChallengeEvents();
-        window.addEventListener('unload', () => { if (this.internalState.weatherFetchController) this.internalState.weatherFetchController.abort(); this._stopClocks(); });
+        window.addEventListener('unload', () => {
+            clearInterval(weatherRefreshTimer);
+            this.internalState.weatherFetchController?.abort();
+            this._stopClocks();
+        });
     }
     
     // [기능 추가] 모든 패널을 숨기는 공통 헬퍼 함수
@@ -1052,8 +1064,11 @@ class Dashboard {
 
         if (isFreshCache) {
             const { weather, temp } = cachedData.data;
-            this._setDashboardWeatherContent(weather.icon, temp);
-            this.dom.weatherContainer.title = buildDashboardWeatherTitle(weather, temp);
+            const title = buildDashboardWeatherTitle(weather, temp);
+            if (this.dom.weatherContainer.title !== title) {
+                this._setDashboardWeatherContent(weather.icon, temp);
+                this.dom.weatherContainer.title = title;
+            }
             return;
         }
 
@@ -1909,16 +1924,12 @@ const setupEventListeners = () => {
         noteTitleInput.addEventListener('input', handleUserInput);
         // [BUG FIX] blur 이벤트 핸들러를 async로 만들고 saveCurrentNoteIfChanged를 await 합니다.
         noteTitleInput.addEventListener('blur', async () => await saveCurrentNoteIfChanged());
-        noteTitleInput.addEventListener('keydown', async (e) => {
+        noteTitleInput.addEventListener('keydown', (e) => {
             if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' || e.key === 'Tab') {
                 e.preventDefault();
-                const saved = await saveCurrentNoteIfChanged();
-                if (saved && noteContentTextarea) {
-                    noteContentTextarea.focus();
-                } else if (!saved) {
-                    showToast('제목 저장에 실패하여 본문으로 이동하지 않았습니다.', CONSTANTS.TOAST_TYPE.ERROR);
-                }
+                // 같은 노트 안의 포커스 이동은 즉시 처리하고, 제목 blur에서 저장합니다.
+                noteContentTextarea?.focus();
             }
         });
     }

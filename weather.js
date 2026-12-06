@@ -2983,8 +2983,11 @@
         function renderDaily() {
           const y=model.past.st,t=model.recent.st;
           const rows=[
-            ["🌡️","최고기온","high","°C",1,true],["❄️","최저기온","low","°C",1,true],
-            ["🌧️","총강수량","rain","mm",1,false],["💨","최대풍속","wind","m/s",1,false]
+            ["🌡️","최고기온","high","°C",1,true],
+            ["📊","평균기온","mean","°C",1,true],
+            ["❄️","최저기온","low","°C",1,true],
+            ["🌧️","총강수량","rain","mm",1,false],
+            ["💨","최대풍속","wind","m/s",1,false]
           ];
           setText("briefNote",context.liveDate?(isTomorrowComparison()?"오늘 남은 시간·내일 전체 예보 포함":"오늘 남은 시간 예보 포함"):"저장 당시 하루 예보 포함");
           $("briefRows").innerHTML=rows.map(([icon,title,key,unit,n,thermal])=>`<tr>

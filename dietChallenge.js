@@ -2131,6 +2131,7 @@
             AppState.state.isDirty = false;
         }
         const s = AppState.state.statsCache;
+        const monthlyWeights = s.monthlyWeights ?? [];
         
         renderStats(s);
         renderNewStats(s); 
@@ -2140,7 +2141,7 @@
         renderPlateauHelper(s); 
         renderPeriodComparison(); 
         renderDetailedStats(s); 
-        renderExtendedStats(); 
+        renderExtendedStats(monthlyWeights);
         renderNewTables(); 
         
         renderResistanceTable();
@@ -2156,7 +2157,7 @@
         updateDayOfWeekChart(colors);
         updateHistogram(colors);
         updateCumulativeChart(colors);
-        updateMonthlyChangeChart(colors);
+        updateMonthlyChangeChart(colors, monthlyWeights);
         updateBodyFatChart(colors);
         updateScatterChart(colors); 
         updateWeekendChart(colors); 
@@ -2189,7 +2190,7 @@
 
         renderHeatmap();
         renderCalendarView(); 
-        renderAllTables();
+        renderAllTables(monthlyWeights);
         renderBadges(s);
     }
 
@@ -2247,6 +2248,21 @@
             if (saturdayWeight !== undefined && weight <= saturdayWeight) saturdayDefended = true;
         }
         return { fridayToMonday, saturdayDefended };
+    }
+
+    function summarizeMonthlyWeights(records) {
+        const months = new Map();
+        for (const { date, weight } of records) {
+            const month = date.slice(0, 7);
+            if (!months.has(month)) months.set(month, { first: weight, last: weight, total: 0, count: 0 });
+            const summary = months.get(month);
+            summary.last = weight;
+            summary.total += weight;
+            summary.count += 1;
+        }
+        return Array.from(months, ([month, { first, last, total, count }]) => ({
+            month, first, last, average: total / count, change: MathUtil.diff(last, first)
+        })).sort((a, b) => a.month.localeCompare(b.month));
     }
 
     function analyzeRecords(records) {
@@ -2393,7 +2409,8 @@
             cv: cv,
             fatChange, lbmChange,
             plateau, recovery, weekendWeightChanges: getWeekendWeightChanges(records),
-            totalLost, bmi, rate7, rate30, weeklyComp, monthlyComp, weeklyAvgLoss
+            totalLost, bmi, rate7, rate30, weeklyComp, monthlyComp, weeklyAvgLoss,
+            monthlyWeights: summarizeMonthlyWeights(records)
         };
     }
 
@@ -3324,20 +3341,14 @@
         }
 		
         // 35. 과거의 영광 비교 (Past Glory)
-        if(AppState.records.length > 60) {
-             const mLoss = {};
-             for(let i=1; i<AppState.records.length; i++) {
-                 const k = AppState.records[i].date.substring(0, 7);
-                 if(!mLoss[k]) mLoss[k] = 0;
-                 mLoss[k] -= (AppState.records[i].weight - AppState.records[i-1].weight);
-             }
-             const bestMonth = Object.keys(mLoss).sort((a,b)=>mLoss[b]-mLoss[a])[0];
-             if(bestMonth) {
-                 const currentMonth = DateUtil.format(new Date()).substring(0,7);
-                 if(mLoss[currentMonth] > mLoss[bestMonth] * 0.8) {
-                      htmlLines.push(`<li class="insight-item"><span class="insight-label">🥉 과거의 영광 비교:</span> "이번 달 감량 속도는 역대 최고였던 <strong>${bestMonth}</strong>의 퍼포먼스와 유사합니다! 폼이 돌아왔습니다. 🔥"</li>`);
-                 }
-             }
+        if (AppState.records.length > 60) {
+            const currentMonth = DateUtil.format(new Date()).slice(0, 7);
+            const current = s.monthlyWeights.find(entry => entry.month === currentMonth);
+            const bestPast = s.monthlyWeights.filter(entry => entry.month < currentMonth && entry.change < 0)
+                .sort((a, b) => a.change - b.change)[0];
+            if (current && bestPast && current.change < bestPast.change * 0.8) {
+                htmlLines.push(`<li class="insight-item"><span class="insight-label">🥉 과거의 영광 비교</span> 이번 달에는 <strong>${Math.abs(current.change).toFixed(1)}kg</strong> 감량했습니다. 이전 최고 감량은 <strong>${bestPast.month}의 ${Math.abs(bestPast.change).toFixed(1)}kg</strong>입니다.</li>`);
+            }
         }
 
         // ---------------------------------------------------------
@@ -3833,7 +3844,7 @@
         table.innerHTML = rows.join('');
     }
     
-    function renderExtendedStats() {
+    function renderExtendedStats(monthlyWeights) {
         if(AppState.records.length < 2) {
             const tables = {
                 dailyWinRateTable: 2,
@@ -3913,16 +3924,10 @@
         `;
         AppState.getEl('streakDetailTable').innerHTML = streakHtml;
 
-        const monthDiffs = {};
-        for(let i=1; i<AppState.records.length; i++) {
-            const key = AppState.records[i].date.substring(0, 7);
-            const diff = AppState.records[i].weight - AppState.records[i-1].weight;
-            if(!monthDiffs[key]) monthDiffs[key] = 0;
-            monthDiffs[key] += diff;
-        }
-        const sortedMonths = Object.keys(monthDiffs).map(k => ({ m: k, v: monthDiffs[k] })).sort((a,b) => a.v - b.v);
-        const best3 = sortedMonths.slice(0, 3);
-        const worst3 = sortedMonths.slice().reverse().slice(0, 3);
+        const best3 = monthlyWeights.filter(entry => entry.change < 0)
+            .sort((a, b) => a.change - b.change).slice(0, 3);
+        const worst3 = monthlyWeights.filter(entry => entry.change > 0)
+            .sort((a, b) => b.change - a.change).slice(0, 3);
         
         let bwRows = [];
         for(let i=0; i<3; i++) {
@@ -3930,8 +3935,8 @@
             const worst = worst3[i];
             bwRows.push(`<tr>
                 <td>${i+1}위</td>
-                <td>${best ? best.m + ' (' + best.v.toFixed(1) + 'kg)' : '-'}</td>
-                <td>${worst ? worst.m + ' (+' + worst.v.toFixed(1) + 'kg)' : '-'}</td>
+                <td>${best ? best.month + ' (' + best.change.toFixed(1) + 'kg)' : '-'}</td>
+                <td>${worst ? worst.month + ' (+' + worst.change.toFixed(1) + 'kg)' : '-'}</td>
             </tr>`);
         }
         AppState.getEl('bestWorstMonthTable').innerHTML = bwRows.join('');
@@ -5098,7 +5103,9 @@
     }
 
     function getFilteredData() {
-        if(AppState.records.length === 0) return [];
+        // 백업의 측정일은 원래 달력 날짜를 유지합니다. 현재 시간대에서 오늘 이후로
+        // 보이는 측정일도 전체 범위에서는 표시합니다.
+        if (AppState.records.length === 0 || AppState.chartFilterMode === 'ALL') return AppState.records;
         let start = DateUtil.parse(AppState.records[0].date);
         let end = new Date(); end.setHours(23,59,59,999);
         const now = new Date(); now.setHours(0,0,0,0);
@@ -5538,27 +5545,12 @@
         updateChartHelper('cumul', ctx, config);
     }
 
-    function updateMonthlyChangeChart(colors) {
-        if(AppState.records.length === 0) return;
-        
-        const months = {};
-        AppState.records.forEach(r => {
-            const key = r.date.substring(0, 7);
-            if(!months[key]) months[key] = [];
-            months[key].push(r.weight);
-        });
+    function updateMonthlyChangeChart(colors, monthlyWeights) {
+        if (monthlyWeights.length === 0) return;
 
-        const labels = [];
-        const data = [];
-        const bgColors = [];
-
-        Object.keys(months).sort().forEach(m => {
-            const arr = months[m];
-            const change = MathUtil.diff(arr[arr.length-1], arr[0]); 
-            labels.push(m);
-            data.push(change);
-            bgColors.push(change > 0 ? CONFIG.COLORS.GAIN : CONFIG.COLORS.LOSS);
-        });
+        const labels = monthlyWeights.map(entry => entry.month);
+        const data = monthlyWeights.map(entry => entry.change);
+        const bgColors = data.map(change => change > 0 ? CONFIG.COLORS.GAIN : CONFIG.COLORS.LOSS);
 
         const ctx = document.getElementById('monthlyChangeChart').getContext('2d');
         const config = createChartConfig('bar', {
@@ -6705,8 +6697,8 @@
         container.innerHTML = html;
     }
 		
-    function renderAllTables() {
-        renderMonthlyTable();
+    function renderAllTables(monthlyWeights) {
+        renderMonthlyTable(monthlyWeights);
         renderWeeklyTable();
         renderMilestoneTable();
         renderHistoryTable();
@@ -6925,23 +6917,10 @@
         AppState.getEl('monthlyRateTableBody').innerHTML = html || '<tr><td colspan="4">데이터 부족</td></tr>';
     }
 
-    function renderMonthlyTable() {
-        const months = {};
-        AppState.records.forEach(r => {
-            const key = r.date.substring(0, 7);
-            if(!months[key]) months[key] = [];
-            months[key].push(r.weight);
-        });
-        
-        let rows = [];
-        Object.keys(months).sort().reverse().forEach(m => {
-            const arr = months[m];
-            const start = arr[0];
-            const end = arr[arr.length-1];
-            const diff = MathUtil.diff(end, start);
-            const avg = (arr.reduce((a,b)=>a+b,0)/arr.length).toFixed(1);
-            rows.push(`<tr><td>${DomUtil.escapeHtml(m)}</td><td>${start}</td><td>${end}</td><td class="${diff<=0?'neg':'pos'}">${diff}</td><td>${avg}</td></tr>`);
-        });
+    function renderMonthlyTable(monthlyWeights) {
+        const rows = [...monthlyWeights].reverse().map(({ month, first, last, average, change }) => (
+            `<tr><td>${DomUtil.escapeHtml(month)}</td><td>${first}</td><td>${last}</td><td class="${change <= 0 ? 'neg' : 'pos'}">${change}</td><td>${average.toFixed(1)}</td></tr>`
+        ));
         AppState.getEl('monthlyTableBody').innerHTML = rows.join('');
     }
 

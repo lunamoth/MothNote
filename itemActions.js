@@ -24,6 +24,17 @@ import { changeActiveFolder, changeActiveNote, confirmNavigation } from './navig
 
 let autoSaveTimer = null; // 자동 저장을 위한 타이머
 let pendingTransactionalUpdateCount = 0;
+let pendingEditorBlockingUpdateCount = 0;
+let pendingNoteSave = null;
+
+const syncTransactionActivity = () => {
+    const isPerformingOperation = pendingTransactionalUpdateCount > 0;
+    const isEditorBlockedByOperation = pendingEditorBlockingUpdateCount > 0;
+    if (state.isPerformingOperation !== isPerformingOperation
+        || state.isEditorBlockedByOperation !== isEditorBlockedByOperation) {
+        setState({ isPerformingOperation, isEditorBlockedByOperation });
+    }
+};
 
 // CSS.escape가 없는 브라우저/테스트 환경에서도 data-id 선택자가 안전하게 동작하도록 폴백을 제공합니다.
 const escapeCssAttributeValue = (value) => {
@@ -434,7 +445,7 @@ const clearRenameEmergencyBackup = (id, type) => {
 // 현재 문서 컨텍스트 안의 연속 작업, 자동 저장, 이름 변경, 삭제/복원 흐름이
 // 서로 어긋나지 않도록 read-modify-write 순서를 명확히 합니다.
 // 멀티탭 동시 편집의 병합이나 상태 조정은 지원 범위가 아닙니다.
-export const performTransactionalUpdate = async (updateFn, { allowDuringInitialization = false } = {}) => {
+export const performTransactionalUpdate = async (updateFn, { allowDuringInitialization = false, allowEditorInput = false } = {}) => {
     const getInitializationBlockedResult = () => {
         if (typeof window === 'undefined'
             || (!window.hasInitializationFailed && (!window.isInitializing || allowDuringInitialization))) return null;
@@ -498,12 +509,11 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
         }
     };
 
-    // Web Lock 대기 시간도 작업 구간에 포함합니다. 대기 중 편집을 허용하면,
-    // 트랜잭션이 오래된 DOM 스냅샷을 저장하고 화면을 전환하면서 새 입력을 잃을 수 있습니다.
+    // 삭제·이동 등 편집 대상을 바꿀 수 있는 작업은 잠금 대기 중에도 입력을 막습니다.
+    // 같은 노트 저장은 입력을 받으며 새 버퍼까지 이어서 커밋합니다.
     pendingTransactionalUpdateCount += 1;
-    if (pendingTransactionalUpdateCount === 1) {
-        setState({ isPerformingOperation: true });
-    }
+    if (!allowEditorInput) pendingEditorBlockingUpdateCount += 1;
+    syncTransactionActivity();
 
     try {
         return await withAppStateWriteLock(async () => {
@@ -647,9 +657,8 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
         return { success: false, payload: null, failureReason: TRANSACTION_FAILURE_REASON.ERROR };
     } finally {
         pendingTransactionalUpdateCount = Math.max(0, pendingTransactionalUpdateCount - 1);
-        if (pendingTransactionalUpdateCount === 0) {
-            setState({ isPerformingOperation: false });
-        }
+        if (!allowEditorInput) pendingEditorBlockingUpdateCount -= 1;
+        syncTransactionActivity();
     }
 };
 
@@ -1641,7 +1650,17 @@ export const preserveUnchangedEditorContent = (storedContent, editorContent) => 
     return storedContent.replace(/\r\n?/g, '\n') === current ? storedContent : current;
 };
 
-export async function saveCurrentNoteIfChanged() {
+export function saveCurrentNoteIfChanged() {
+    // 입력 타이머, blur, 단축키와 화면 전환은 현재 노트의 마지막 저장을 함께 기다립니다.
+    if (!pendingNoteSave && state.isDirty) {
+        pendingNoteSave = Promise.resolve().then(saveCurrentNoteDraft).finally(() => {
+            pendingNoteSave = null;
+        });
+    }
+    return pendingNoteSave ?? Promise.resolve(true);
+}
+
+async function saveCurrentNoteDraft() {
     if (!state.isDirty) {
         return true;
     }
@@ -1716,7 +1735,7 @@ export async function saveCurrentNoteIfChanged() {
                 savedContent: contentToSave
             }
         };
-    });
+    }, { allowEditorInput: true });
 
     if (!success) {
         updateSaveStatus('dirty');
@@ -1754,7 +1773,7 @@ export async function saveCurrentNoteIfChanged() {
         setState({ isDirty: true, dirtyNoteId: noteIdToSave });
         updateSaveStatus('dirty');
         clearTimeout(autoSaveTimer);
-        return await saveCurrentNoteIfChanged();
+        return await saveCurrentNoteDraft();
     } else {
         // 현재 dirty 상태가 방금 저장한 노트의 것일 때만 저장 완료로 정리합니다.
         // activeNoteId가 이미 바뀐 상태에서도 다른 노트의 변경 플래그를 건드리지 않습니다.
@@ -1797,8 +1816,11 @@ export async function handleUserInput() {
     const currentTitle = preserveUnchangedEditorTitle(activeNote.title, noteTitleInput.value);
     const currentContent = preserveUnchangedEditorContent(activeNote.content, noteContentTextarea.value);
     const hasChanged = activeNote.title !== currentTitle || activeNote.content !== currentContent;
+    const isSavingActiveDraft = pendingNoteSave && state.dirtyNoteId === activeNote.id;
 
-    if (hasChanged) {
+    // 저장 중에 이전 본문으로 되돌린 입력도 별도로 보존합니다. 앞서 캡처한
+    // 버퍼가 먼저 커밋되면 그 되돌리기가 다음 저장에서 적용되어야 합니다.
+    if (hasChanged || isSavingActiveDraft) {
         // 자동 저장 타이머나 beforeunload보다 먼저, 현재 입력 이벤트 자체에서 복구본을 만듭니다.
         // 비정상 프로세스 종료처럼 생명주기 이벤트가 생략되는 경우에도 마지막 초안을 복원할 수 있습니다.
         persistEmergencyChangesBackupEntry('noteUpdate', {

@@ -158,6 +158,7 @@ export let state = {
     isDirty: false,
     dirtyNoteId: null,
     isPerformingOperation: false,
+    isEditorBlockedByOperation: false,
 };
 
 // --- 구독 및 상태 변경 알림 로직 ---

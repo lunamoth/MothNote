@@ -606,8 +606,8 @@ export const renderEditor = async () => {
 
     const isReadOnly = isInTrash;
     const initializationBlocked = window.isInitializing || window.hasInitializationFailed;
-    noteTitleInput.readOnly = isReadOnly || state.isMarkdownView || state.isPerformingOperation || initializationBlocked;
-    noteContentTextarea.readOnly = isReadOnly || state.isPerformingOperation || initializationBlocked;
+    noteTitleInput.readOnly = isReadOnly || state.isMarkdownView || state.isEditorBlockedByOperation || initializationBlocked;
+    noteContentTextarea.readOnly = isReadOnly || state.isEditorBlockedByOperation || initializationBlocked;
     editorContainer.classList.toggle(CONSTANTS.CLASSES.READONLY, isReadOnly);
 
     // 저장 실패나 메타데이터 변경처럼 편집기와 무관한 상태 갱신도 전체 렌더를 유발합니다.

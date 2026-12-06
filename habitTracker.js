@@ -1185,7 +1185,8 @@ document.addEventListener('DOMContentLoaded', () => {
             html += visibleHabits.map(habit => this.getHabitStatCard(habit)).join('');
             html += '</div>';
             this.elements.appContent.innerHTML = html;
-            this.renderStatsCharts(visibleHabits);
+            // 전체 통계의 차트도 요약 카드와 같은 활성 습관을 집계합니다.
+            this.renderStatsCharts(activeHabits);
         },
         
         renderTimeline() {
