@@ -5765,12 +5765,13 @@
 
         labels.forEach(m => {
             const arr = months[m];
-            const min = MathUtil.min(arr);
-            const max = MathUtil.max(arr);
-            arr.sort((a,b)=>a-b);
-            const median = arr[Math.floor(arr.length/2)];
+            arr.sort((a, b) => a - b);
+            const middle = Math.floor(arr.length / 2);
+            const median = arr.length % 2 === 0
+                ? (arr[middle - 1] + arr[middle]) / 2
+                : arr[middle];
             
-            barData.push([min, max]);
+            barData.push([arr[0], arr.at(-1)]);
             scatterData.push(median);
         });
 

@@ -1027,11 +1027,22 @@
         return null;
     }
 
-    function getSevereWeatherCode(current, hourly, startIndex, hours) {
+    function getSevereWeatherCode(current, hourly, hours) {
         const currentCode = toFiniteNumber(current?.weather_code ?? current?.weathercode);
-        const codes = [currentCode, ...getNextHourlyNumbers(hourly, 'weather_code', startIndex, hours)];
+        const intervalIndex = getPrecipitationStartIndex(hourly, current?.time);
+        const codes = [currentCode, ...getNextHourlyNumbers(hourly, 'weather_code', intervalIndex, hours)];
         return codes.find(code => THUNDERSTORM_CODES.has(code))
             ?? codes.find(code => code === 82) ?? null;
+    }
+
+    function getOutdoorPrecipitationWarning(peakProbability, peakPrecipitation, weatherCodes) {
+        if (peakPrecipitation >= 0.1 || weatherCodes.some(isPrecipitationWeatherCode)) {
+            return { tag: '강수 주의', tone: 'warn', text: '비나 눈 예보가 있는 시간대입니다. 외출 전 시간별 강수 예보를 확인해 주세요.' };
+        }
+        if (peakProbability >= 65) {
+            return { tag: '강수 주의', tone: 'warn', text: `시간별 최대 강수확률이 ${formatWithUnit(peakProbability, 0, '%')}입니다. 외출 전 시간별 예보를 확인해 주세요.` };
+        }
+        return null;
     }
 
     function getOutdoorActivityAdvice(uv, gust, weatherCode, air) {
@@ -1141,16 +1152,17 @@
         let peak = null;
         hourly.time.forEach((time, index) => {
             const t = parseWeatherWallTime(time);
-            if (!Number.isFinite(t) || t < now || t > horizon) return;
+            if (!Number.isFinite(t)) return;
+            const start = Math.max(now, t - 3600000);
+            const end = Math.min(horizon, t);
+            if (end <= start) return;
             const probability = toFiniteNumber(getHourlyValue(hourly, 'precipitation_probability', index));
             const precipitation = toFiniteNumber(getHourlyValue(hourly, 'precipitation', index));
-            if (t > now && probability !== null && (!peak || probability > peak.value)) peak = { value: probability, time };
-            if (t > now && ((probability ?? 0) >= 40 || (precipitation ?? 0) >= 0.1)) {
-                ranges.push([Math.max(now, t - 3600000), t]);
-                indices.push(index);
-            }
-            if (t < horizon && isPrecipitationWeatherCode(getHourlyValue(hourly, 'weather_code', index))) {
-                ranges.push([t, Math.min(horizon, t + 3600000)]);
+            if (probability !== null && (!peak || probability > peak.value)) peak = { value: probability, time };
+            // 비·눈 WMO 코드도 누적 강수량·확률과 같은 직전 1시간의 신호입니다.
+            if (probability >= 40 || precipitation >= 0.1
+                || isPrecipitationWeatherCode(getHourlyValue(hourly, 'weather_code', index))) {
+                ranges.push([start, end]);
                 indices.push(index);
             }
         });
@@ -1267,7 +1279,7 @@
         const humidity = toFiniteNumber(current?.relative_humidity_2m ?? getHourlyValue(hourly, 'relative_humidity_2m', startIndex));
         const minVisibility = minNextHourly(hourly, 'visibility', startIndex, 12);
 
-        const severeWeatherCode = getSevereWeatherCode(current, hourly, startIndex, 24);
+        const severeWeatherCode = getSevereWeatherCode(current, hourly, 24);
         if (THUNDERSTORM_CODES.has(severeWeatherCode)) risks.push({ label: '뇌우', severity: 3 });
         else if (severeWeatherCode === 82) risks.push({ label: '강한 소나기', severity: 3 });
         if ((toFiniteNumber(maxRainProb) ?? 0) >= 65 || (toFiniteNumber(rainSum24) ?? 0) >= 5) risks.push({ label: `강수 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 3 });
@@ -1318,6 +1330,8 @@
             const intervalStart = getPrecipitationStartIndex(hourly, hourly.time[start]);
             const rain = average(getNextHourlyNumbers(hourly, 'precipitation_probability', intervalStart, windowSize));
             const peakRain = maxNextHourly(hourly, 'precipitation_probability', intervalStart, windowSize);
+            const peakPrecipitation = maxNextHourly(hourly, 'precipitation', intervalStart, windowSize);
+            const hasPrecipitationData = hasCompleteHourlyWindow(hourly, ['precipitation'], intervalStart, windowSize);
             const wind = average(hourly.wind_speed_10m?.slice(start, end));
             const gust = maxNextHourly(hourly, 'wind_gusts_10m', intervalStart, windowSize);
             const apparent = average(hourly.apparent_temperature?.slice(start, end));
@@ -1337,12 +1351,13 @@
             const peakAqi = Math.max(-Infinity, ...aqiValues.filter(value => value !== undefined));
             const aqiComplete = aqiValues.every(value => value !== undefined);
             score -= peakAqi > 100 ? 18 : peakAqi > 50 ? 8 : 0;
-            const codes = hourly.weather_code.slice(start, end).map(Number);
+            const codes = getNextHourlyNumbers(hourly, 'weather_code', intervalStart, windowSize);
             const warningCode = codes.find(code => THUNDERSTORM_CODES.has(code)) ?? codes.find(code => code === 82);
-            const weatherWarning = getOutdoorWeatherWarning(gust, warningCode) ?? (peakRain >= 65 ? { tag: '강수 주의', tone: 'warn', text: `시간별 최대 강수확률이 ${formatWithUnit(peakRain, 0, '%')}입니다. 외출 적합 시간으로 추천하지 않습니다.` } : null);
-            const canRecommend = !weatherWarning && aqiComplete && peakAqi <= 100 && score >= 58;
+            const weatherWarning = getOutdoorWeatherWarning(gust, warningCode)
+                ?? getOutdoorPrecipitationWarning(peakRain, peakPrecipitation, codes);
+            const canRecommend = !weatherWarning && hasPrecipitationData && aqiComplete && peakAqi <= 100 && score >= 58;
             if (!best || (canRecommend && !best.canRecommend) || (canRecommend === best.canRecommend && score > best.score)) {
-                best = { score, start, end: end - 1, rain, wind, apparent, uv, peakAqi, aqiComplete, canRecommend, weatherWarning };
+                best = { score, start, end: end - 1, rain, wind, apparent, uv, peakAqi, aqiComplete, canRecommend, weatherWarning, hasPrecipitationData };
             }
         }
         if (!best) return null;
@@ -1357,6 +1372,9 @@
         }
         if (best.peakAqi > 100) {
             return { label, tag: '대기질 주의', tone: 'warn', text: `${label} 구간의 예보 US AQI 최댓값은 ${formatNumber(best.peakAqi)}입니다. ${weatherText}` };
+        }
+        if (!best.hasPrecipitationData) {
+            return { label, tag: '자료 확인', tone: 'info', text: `${label} 구간의 강수량 자료가 일부 빠져 있습니다. 외출 전 최신 예보를 확인해 주세요. ${weatherText}` };
         }
         if (!air.hasAirQualityAssessment || !best.aqiComplete) {
             return { label, tag: '자료 확인', tone: best.score >= 58 ? 'info' : 'warn', text: `${label} 구간은 기상 조건만 비교한 결과입니다. 대기질 자료가 부족해 외출 적합 여부를 판단할 수 없습니다. ${weatherText}` };
@@ -1461,7 +1479,7 @@
         const maxRainProb = maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 12);
         const minVisibility = minNextHourly(hourly, 'visibility', startIndex, 12);
         const maxGust = maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 12);
-        const code = getSevereWeatherCode(current, hourly, startIndex, 12);
+        const code = getSevereWeatherCode(current, hourly, 12);
         if (THUNDERSTORM_CODES.has(code)) return { tag: '뇌우 주의', tone: 'danger', text: '현재 또는 가까운 12시간에 뇌우 신호가 있습니다. 이동 전 실시간 기상 알림과 도로 상황을 확인하세요.' };
         if ((toFiniteNumber(minVisibility) ?? Infinity) < 1000) return { tag: '시야 매우 낮음', tone: 'danger', text: `가까운 12시간 최저 시정이 ${formatWithUnit(minVisibility, 0, ' m')} 수준입니다. 운전 시 감속과 차간거리 확보가 필요합니다.` };
         if (code === 82) return { tag: '강한 소나기', tone: 'warn', text: '강한 소나기 신호가 있습니다. 이동 전 시간별 강수와 도로 상황을 확인하세요.' };
@@ -1593,7 +1611,8 @@
     }
 
     function hasCompleteForecastWindow(hourly, currentTime, fields, hours) {
-        const intervalFields = fields.filter(field => ['precipitation_probability', 'precipitation', 'snowfall', 'wind_gusts_10m'].includes(field));
+        // 이 검사는 예보 구간의 위험 신호를 확인하므로 강수 WMO 코드도 구간 종료 시각에 맞춥니다.
+        const intervalFields = fields.filter(field => ['precipitation_probability', 'precipitation', 'snowfall', 'wind_gusts_10m', 'weather_code'].includes(field));
         const instantaneousFields = fields.filter(field => !intervalFields.includes(field));
         return (!instantaneousFields.length || hasCompleteHourlyWindow(hourly, instantaneousFields, getHourlyStartIndex(hourly, currentTime), hours))
             && (!intervalFields.length || hasCompleteHourlyWindow(hourly, intervalFields, getPrecipitationStartIndex(hourly, currentTime), hours));
@@ -1961,14 +1980,18 @@
         const minApparent = minNextHourlyEntry(hourly, 'apparent_temperature', startIndex, 24);
         const outdoorGusts = [maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24), current.wind_gusts_10m]
             .map(toFiniteNumber).filter((value) => value !== null);
-        const outdoorCode = getSevereWeatherCode(current, hourly, startIndex, 24) ?? current.weathercode ?? current.weather_code;
+        const outdoorCode = getSevereWeatherCode(current, hourly, 24) ?? current.weathercode ?? current.weather_code;
         let outdoor = getOutdoorActivityAdvice(air.uvValue, outdoorGusts.length ? Math.max(...outdoorGusts) : null, outdoorCode, air);
-        if (outdoor.tone === 'good'
-            && !hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)) {
-            outdoor = { tag: '자료 확인', tone: 'info', text: '일부 시간대의 날씨·강수·돌풍 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 예보를 확인해 주세요.' };
-        }
-        if (outdoor.tone === 'good' && ((maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 24) ?? 0) >= 65)) {
-            outdoor = { tag: '강수 주의', tone: 'warn', text: '앞으로 24시간 중 강수확률이 높은 시간대가 있습니다. 외출 전 시간별 예보를 확인해 주세요.' };
+        if (outdoor.tone === 'good') {
+            const rainWarning = getOutdoorPrecipitationWarning(
+                maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 24),
+                maxNextHourly(hourly, 'precipitation', intervalIndex, 24),
+                getNextHourlyNumbers(hourly, 'weather_code', intervalIndex, 24)
+            );
+            if (rainWarning) outdoor = rainWarning;
+            else if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)) {
+                outdoor = { tag: '자료 확인', tone: 'info', text: '일부 시간대의 날씨·강수·돌풍 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 예보를 확인해 주세요.' };
+            }
         }
         const ventilation = getVentilationAdvice(aqiData, dailyData, current, hourly, startIndex);
         const sensitive = getSensitiveGroupAdvice(aqiData, dailyData, current);

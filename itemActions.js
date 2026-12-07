@@ -11,7 +11,7 @@ import { state, setState, findFolder, findNote, CONSTANTS, buildNoteMap, generat
 import { storageGet, storageSet, verifyAndSanitizeLoadedData, saveSession } from './storage.js';
 import { withAppStateWriteLock } from './storageLock.js';
 import {
-    noteList, folderList, noteTitleInput, noteContentTextarea,
+    noteList, folderList, noteTitleInput, noteContentTextarea, searchInput,
     showConfirm, showPrompt, showToast, sortNotes, showAlert, showFolderSelectPrompt,
     editorContainer,
     addNoteBtn,
@@ -20,7 +20,7 @@ import {
 } from './components.js';
 // [버그 수정] 현재 UI에 표시된 노트 목록 캐시('sortedNotesCache')를 가져오기 위해 import 구문 수정
 import { updateSaveStatus, clearSortedNotesCache, sortedNotesCache } from './renderer.js';
-import { changeActiveFolder, changeActiveNote, confirmNavigation } from './navigationActions.js';
+import { cancelPendingSearchRequest, changeActiveNote, confirmNavigation, reserveNavigationRequest } from './navigationActions.js';
 
 let autoSaveTimer = null; // 자동 저장을 위한 타이머
 let pendingTransactionalUpdateCount = 0;
@@ -865,6 +865,8 @@ const collectAllIds = () => {
 };
 
 export const handleAddFolder = async () => {
+    const isLatestRequest = reserveNavigationRequest();
+    cancelPendingSearchRequest();
     if (!(await finishPendingRename())) {
         showToast("이름 변경 저장에 실패하여 폴더 추가를 취소했습니다.", CONSTANTS.TOAST_TYPE.ERROR);
         return;
@@ -906,20 +908,22 @@ export const handleAddFolder = async () => {
         
         return {
             newData: latestData,
-            successMessage: null,
-            postUpdateState: {
-                activeFolderId: newFolderId,
-                activeNoteId: null,
-                dateFilter: null,
-                searchTerm: '',
-                preSearchActiveNoteId: null
-            }
+            successMessage: null
         };
     });
 
-    if (success) {
-        await changeActiveFolder(newFolderId, { force: true });
+    if (success && isLatestRequest()) {
+        if (searchInput) searchInput.value = '';
+        setState({
+            activeFolderId: newFolderId,
+            activeNoteId: null,
+            dateFilter: null,
+            searchTerm: '',
+            preSearchActiveNoteId: null
+        });
+        saveSession();
         requestAnimationFrame(() => {
+            if (!isLatestRequest() || state.activeFolderId !== newFolderId) return;
             // [CRITICAL BUG FIX] DOMException 방지를 위해 CSS.escape()를 사용하여 ID를 안전하게 만듭니다.
             const safeNewFolderId = escapeCssAttributeValue(newFolderId);
             const newFolderEl = folderList.querySelector(`[data-id="${safeNewFolderId}"]`);
@@ -937,6 +941,10 @@ export const handleAddNote = async () => {
     addNoteLock = true;
     if(addNoteBtn) addNoteBtn.disabled = true;
 
+    const currentActiveFolderId = state.activeFolderId;
+    const isLatestRequest = reserveNavigationRequest();
+    cancelPendingSearchRequest();
+
     try {
         if (!(await finishPendingRename())) {
             showToast("이름 변경 저장에 실패하여 노트 추가를 취소했습니다.", CONSTANTS.TOAST_TYPE.ERROR);
@@ -945,7 +953,6 @@ export const handleAddNote = async () => {
         if (!(await confirmNavigation())) return;
 
         const { ALL, RECENT, TRASH, FAVORITES } = CONSTANTS.VIRTUAL_FOLDERS;
-        const currentActiveFolderId = state.activeFolderId;
 
         if (!currentActiveFolderId || [ALL.id, RECENT.id, TRASH.id, FAVORITES.id].includes(currentActiveFolderId)) {
             showToast(CONSTANTS.MESSAGES.ERROR.ADD_NOTE_PROMPT, CONSTANTS.TOAST_TYPE.ERROR);
@@ -956,7 +963,7 @@ export const handleAddNote = async () => {
         const newNoteId = generateUniqueId(CONSTANTS.ID_PREFIX.NOTE, allIds);
         const now = Date.now();
 
-        const { success, payload } = await performTransactionalUpdate((latestData) => {
+        const { success } = await performTransactionalUpdate((latestData) => {
             const activeFolder = latestData.folders.find(f => f.id === currentActiveFolderId);
             if (!activeFolder) {
                  showAlert({ title: '오류', message: '노트를 추가하려던 폴더가 삭제되었습니다.'});
@@ -980,26 +987,26 @@ export const handleAddNote = async () => {
             
             return {
                 newData: latestData,
-                successMessage: null,
-                postUpdateState: {
-                    isDirty: false,
-                    dirtyNoteId: null,
-                    searchTerm: '',
-                },
-                payload: { newNoteId: newNote.id } 
+                successMessage: null
             };
         });
-        
-        if (success && payload?.newNoteId) {
-            await changeActiveNote(payload.newNoteId);
-            
-            requestAnimationFrame(() => {
-                if (noteTitleInput) {
-                    noteTitleInput.focus();
-                    noteTitleInput.select();
-                }
-            });
-        }
+
+        // 저장을 기다리는 사이 시작한 탐색이나 검색은 그대로 둡니다.
+        if (!success || !isLatestRequest() || state.activeFolderId !== currentActiveFolderId) return;
+
+        if (searchInput) searchInput.value = '';
+        setState({
+            activeNoteId: newNoteId,
+            searchTerm: '',
+            preSearchActiveNoteId: null,
+            isMarkdownView: false
+        });
+        saveSession();
+        requestAnimationFrame(() => {
+            if (!isLatestRequest() || state.activeNoteId !== newNoteId || state.isMarkdownView) return;
+            noteTitleInput?.focus();
+            noteTitleInput?.select();
+        });
     } finally {
         addNoteLock = false;
         if(addNoteBtn) addNoteBtn.disabled = false;

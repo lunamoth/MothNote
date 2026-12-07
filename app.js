@@ -627,14 +627,19 @@ const _closeAllIFrames = () => {
 };
 
 const prepareForDashboardNavigation = async (actionName = '화면 전환') => {
+    const isLatestRequest = reserveNavigationRequest();
     cancelPendingSearchRequest();
 
-    if (!(await finishPendingRename())) {
+    const renameSaved = await finishPendingRename();
+    if (!isLatestRequest()) return false;
+    if (!renameSaved) {
         showToast(`이름 변경 저장에 실패하여 ${actionName}을 취소했습니다.`, CONSTANTS.TOAST_TYPE.ERROR);
         return false;
     }
 
-    if (!(await confirmNavigation())) {
+    const noteSaved = await confirmNavigation();
+    if (!isLatestRequest()) return false;
+    if (!noteSaved) {
         showToast(`변경사항 저장에 실패하여 ${actionName}을 취소했습니다.`, CONSTANTS.TOAST_TYPE.ERROR);
         return false;
     }
