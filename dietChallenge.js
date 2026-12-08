@@ -3793,10 +3793,10 @@
         const oneYearAgo = DateUtil.addYearsClamped(now, -1);
         
         const getStats = (startDate, endDate) => {
-            const recs = AppState.records.filter(r => {
-                const d = DateUtil.parse(r.date);
-                return d >= startDate && d <= endDate;
-            });
+            // 기록에는 시각이 없으므로 현지 날짜 문자열로 양쪽 경계일을 포함합니다.
+            const startKey = DateUtil.format(startDate);
+            const endKey = DateUtil.format(endDate);
+            const recs = AppState.records.filter(record => record.date >= startKey && record.date <= endKey);
             if (recs.length < 2) return null;
             const avgW = recs.reduce((a,b) => a+b.weight, 0) / recs.length;
             const loss = MathUtil.diff(recs[0].weight, recs[recs.length-1].weight);

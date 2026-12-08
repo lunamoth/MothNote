@@ -431,6 +431,8 @@
     const WET_WEATHER_CODES = new Set([51, 53, 55, 56, 57, 61, 63, 65, 66, 67, 80, 81, 82, ...THUNDERSTORM_CODES]);
     const SNOW_WEATHER_CODES = new Set([71, 73, 75, 77, 85, 86]);
     const OUTFIT_SUNNY_CODES = new Set([0, 1]);
+    const VERY_LOW_VISIBILITY_METERS = 1000;
+    const LOW_VISIBILITY_METERS = 5000;
 
     // --- UTILITY FUNCTIONS ---
     // 두 날짜 선택 영역은 동일한 탭 접근성/키보드 동작을 사용합니다.
@@ -1019,11 +1021,13 @@
         renderOutfitScores(rec);
     }
 
-    function getOutdoorWeatherWarning(gust, weatherCode) {
+    function getOutdoorWeatherWarning(gust, weatherCode, minimumVisibility = null) {
         const gustValue = toFiniteNumber(gust);
         if (THUNDERSTORM_CODES.has(Number(weatherCode))) return { tag: '뇌우 유의', tone: 'danger', text: '천둥·번개 가능성이 있으므로 개활지, 산행, 수상 활동은 피하는 것이 좋습니다. ⚡' };
         if (gustValue !== null && gustValue >= 50) return { tag: '강풍 유의', tone: 'danger', text: '돌풍이 강할 수 있습니다. 간판, 우산, 자전거, 해안가 활동에 주의하세요. 🌬️' };
+        if (minimumVisibility !== null && minimumVisibility < VERY_LOW_VISIBILITY_METERS) return { tag: '시야 매우 낮음', tone: 'danger', text: `최저 시정은 ${formatWithUnit(minimumVisibility, 0, ' m')}입니다. 시간대별 시야를 확인해 주세요.` };
         if (Number(weatherCode) === 82) return { tag: '강한 소나기', tone: 'warn', text: '강한 소나기 신호가 있습니다. 이동 전 시간별 강수 예보를 확인하세요.' };
+        if (minimumVisibility !== null && minimumVisibility < LOW_VISIBILITY_METERS) return { tag: '시정 저하', tone: 'warn', text: `최저 시정은 ${formatWithUnit(minimumVisibility, 0, ' m')}입니다. 시간대별 시야를 확인해 주세요.` };
         return null;
     }
 
@@ -1045,15 +1049,16 @@
         return null;
     }
 
-    function getOutdoorActivityAdvice(uv, gust, weatherCode, air) {
+    function getOutdoorActivityAdvice(uv, gust, weatherCode, air, minimumVisibility) {
         const uvValue = toFiniteNumber(uv);
         const gustValue = toFiniteNumber(gust);
-        const warning = getOutdoorWeatherWarning(gustValue, weatherCode);
+        const visibility = toFiniteNumber(minimumVisibility);
+        const warning = getOutdoorWeatherWarning(gustValue, weatherCode, visibility);
         if (warning) return warning;
         if (uvValue !== null && uvValue >= 8) return { tag: '자외선 강함', tone: 'warn', text: '자외선이 매우 강합니다. 모자, 선글라스, 자외선 차단제를 준비하세요. 🧴' };
         if (uvValue !== null && uvValue >= 6) return { tag: '차단 권장', tone: 'warn', text: '낮 시간대 햇볕이 강할 수 있습니다. 긴 야외활동은 그늘 휴식을 섞어주세요. 🕶️' };
         if (air?.hasAirQualityWarning) return { tag: '대기질 주의', tone: 'warn', text: '대기질 주의 신호가 있습니다. 기온이나 바람이 무난해도 야외활동에 적합하다고 판단할 수 없으므로 외출 전 대기질을 확인해 주세요.' };
-        if (!air?.hasAirQualityAssessment || uvValue === null || gustValue === null || toFiniteNumber(weatherCode) === null) return { tag: '자료 확인', tone: 'info', text: '대기질 또는 기상 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 정보를 확인해 주세요.' };
+        if (!air?.hasAirQualityAssessment || uvValue === null || gustValue === null || visibility === null || toFiniteNumber(weatherCode) === null) return { tag: '자료 확인', tone: 'info', text: '대기질 또는 기상 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 정보를 확인해 주세요.' };
         return { tag: '활동 무난', tone: 'good', text: '위험 신호가 크지 않습니다. 다만 시간별 강수와 바람 변화는 한 번 더 확인하세요. 🚶' };
     }
 
@@ -1293,7 +1298,7 @@
         if (toFiniteNumber(uvValue) === null) risks.push({ label: '자외선 자료 확인', severity: 1 });
         if (diurnalRange !== null && diurnalRange >= 10) risks.push({ label: `일교차 ${formatWithUnit(diurnalRange, 1, '°C')}`, severity: 2 });
         if (humidity !== null && humidity >= 85) risks.push({ label: `높은 습도 ${formatWithUnit(humidity, 0, '%')}`, severity: 1 });
-        if (minVisibility !== null && minVisibility < 5000) risks.push({ label: `시정 저하`, severity: minVisibility < 1000 ? 3 : 2 });
+        if (minVisibility !== null && minVisibility < LOW_VISIBILITY_METERS) risks.push({ label: `시정 저하`, severity: minVisibility < VERY_LOW_VISIBILITY_METERS ? 3 : 2 });
         if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)
             || !hasCompleteHourlyWindow(hourly, ['visibility'], startIndex, 12)) {
             risks.push({ label: '기상 자료 확인', severity: 1 });
@@ -1336,7 +1341,8 @@
             const gust = maxNextHourly(hourly, 'wind_gusts_10m', intervalStart, windowSize);
             const apparent = average(hourly.apparent_temperature?.slice(start, end));
             const uv = average(hourly.uv_index?.slice(start, end));
-            const visibility = average(hourly.visibility?.slice(start, end));
+            // 짧은 구간에 시야가 크게 나빠져도 시간 평균으로 희석되지 않게 합니다.
+            const visibility = minNextHourly(hourly, 'visibility', start, windowSize);
             let score = 100;
             score -= Math.max(0, (rain ?? 0) - 15) * 0.8;
             score -= Math.max(0, (wind ?? 0) - 18) * 0.8;
@@ -1346,14 +1352,16 @@
                 if (apparent > 28) score -= (apparent - 28) * 2.1;
             }
             if (uv !== null && uv >= 6) score -= (uv - 5) * 4;
-            if (visibility !== null && visibility < 5000) score -= 12;
+            if (visibility !== null && visibility < LOW_VISIBILITY_METERS) {
+                score -= visibility < VERY_LOW_VISIBILITY_METERS ? 24 : 12;
+            }
             const aqiValues = hourly.time.slice(start, end).map(time => aqiByTime.get(time));
             const peakAqi = Math.max(-Infinity, ...aqiValues.filter(value => value !== undefined));
             const aqiComplete = aqiValues.every(value => value !== undefined);
             score -= peakAqi > 100 ? 18 : peakAqi > 50 ? 8 : 0;
             const codes = getNextHourlyNumbers(hourly, 'weather_code', intervalStart, windowSize);
             const warningCode = codes.find(code => THUNDERSTORM_CODES.has(code)) ?? codes.find(code => code === 82);
-            const weatherWarning = getOutdoorWeatherWarning(gust, warningCode)
+            const weatherWarning = getOutdoorWeatherWarning(gust, warningCode, visibility)
                 ?? getOutdoorPrecipitationWarning(peakRain, peakPrecipitation, codes);
             const canRecommend = !weatherWarning && hasPrecipitationData && aqiComplete && peakAqi <= 100 && score >= 58;
             if (!best || (canRecommend && !best.canRecommend) || (canRecommend === best.canRecommend && score > best.score)) {
@@ -1481,9 +1489,9 @@
         const maxGust = maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 12);
         const code = getSevereWeatherCode(current, hourly, 12);
         if (THUNDERSTORM_CODES.has(code)) return { tag: '뇌우 주의', tone: 'danger', text: '현재 또는 가까운 12시간에 뇌우 신호가 있습니다. 이동 전 실시간 기상 알림과 도로 상황을 확인하세요.' };
-        if ((toFiniteNumber(minVisibility) ?? Infinity) < 1000) return { tag: '시야 매우 낮음', tone: 'danger', text: `가까운 12시간 최저 시정이 ${formatWithUnit(minVisibility, 0, ' m')} 수준입니다. 운전 시 감속과 차간거리 확보가 필요합니다.` };
+        if (minVisibility !== null && minVisibility < VERY_LOW_VISIBILITY_METERS) return { tag: '시야 매우 낮음', tone: 'danger', text: `가까운 12시간 최저 시정이 ${formatWithUnit(minVisibility, 0, ' m')} 수준입니다. 운전 시 감속과 차간거리 확보가 필요합니다.` };
         if (code === 82) return { tag: '강한 소나기', tone: 'warn', text: '강한 소나기 신호가 있습니다. 이동 전 시간별 강수와 도로 상황을 확인하세요.' };
-        if ((toFiniteNumber(maxRainProb) ?? 0) >= 60 || (toFiniteNumber(maxGust) ?? 0) >= 45 || (toFiniteNumber(minVisibility) ?? Infinity) < 5000) return { tag: '이동 주의', tone: 'warn', text: `강수확률 ${formatWithUnit(maxRainProb, 0, '%')}, 돌풍 ${formatWithUnit(maxGust, 1, ' km/h')}, 최저 시정 ${formatWithUnit(minVisibility, 0, ' m')}를 확인하세요.` };
+        if ((toFiniteNumber(maxRainProb) ?? 0) >= 60 || (toFiniteNumber(maxGust) ?? 0) >= 45 || (minVisibility !== null && minVisibility < LOW_VISIBILITY_METERS)) return { tag: '이동 주의', tone: 'warn', text: `강수확률 ${formatWithUnit(maxRainProb, 0, '%')}, 돌풍 ${formatWithUnit(maxGust, 1, ' km/h')}, 최저 시정 ${formatWithUnit(minVisibility, 0, ' m')}를 확인하세요.` };
         if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'wind_gusts_10m', 'visibility', 'weather_code'], 12)) return { tag: '자료 확인', tone: 'info', text: '가까운 12시간의 날씨·강수·돌풍·시정 자료가 일부 부족해 이동 조건을 판단할 수 없습니다. 최신 예보를 확인해 주세요.' };
         return { tag: '이동 무난', tone: 'good', text: '강수, 강풍, 시정 저하 신호가 크지 않아 일반적인 이동은 대체로 무난합니다.' };
     }
@@ -1981,7 +1989,8 @@
         const outdoorGusts = [maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24), current.wind_gusts_10m]
             .map(toFiniteNumber).filter((value) => value !== null);
         const outdoorCode = getSevereWeatherCode(current, hourly, 24) ?? current.weathercode ?? current.weather_code;
-        let outdoor = getOutdoorActivityAdvice(air.uvValue, outdoorGusts.length ? Math.max(...outdoorGusts) : null, outdoorCode, air);
+        const outdoorVisibility = minNextHourly(hourly, 'visibility', startIndex, 24);
+        let outdoor = getOutdoorActivityAdvice(air.uvValue, outdoorGusts.length ? Math.max(...outdoorGusts) : null, outdoorCode, air, outdoorVisibility);
         if (outdoor.tone === 'good') {
             const rainWarning = getOutdoorPrecipitationWarning(
                 maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 24),
@@ -1989,8 +1998,8 @@
                 getNextHourlyNumbers(hourly, 'weather_code', intervalIndex, 24)
             );
             if (rainWarning) outdoor = rainWarning;
-            else if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)) {
-                outdoor = { tag: '자료 확인', tone: 'info', text: '일부 시간대의 날씨·강수·돌풍 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 예보를 확인해 주세요.' };
+            else if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code', 'visibility'], 24)) {
+                outdoor = { tag: '자료 확인', tone: 'info', text: '일부 시간대의 날씨·강수·돌풍·시정 자료가 부족해 야외활동 적합 여부를 판단할 수 없습니다. 외출 전 최신 예보를 확인해 주세요.' };
             }
         }
         const ventilation = getVentilationAdvice(aqiData, dailyData, current, hourly, startIndex);

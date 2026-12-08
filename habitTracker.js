@@ -40,6 +40,10 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     };
 
+    const LEGACY_HABIT_V1_KEY = 'habitTrackerData';
+    const LEGACY_HABIT_V2_KEY = 'habitTrackerDataV2';
+    const CORRUPT_HABIT_BACKUP_KEY = 'habitTrackerDataV2_integrated_corrupt_backup';
+
     const getPreviousCalendarYearRangeStart = (endDate) => {
         const sourceDate = endDate instanceof Date ? new Date(endDate.getTime()) : new Date(endDate);
         if (Number.isNaN(sourceDate.getTime())) return null;
@@ -662,8 +666,8 @@ document.addEventListener('DOMContentLoaded', () => {
             let veryOldData = null;
             try {
                 data = localStorage.getItem('habitTrackerDataV2_integrated');
-                oldData = localStorage.getItem('habitTrackerDataV2'); // 이전 버전 키
-                veryOldData = localStorage.getItem('habitTrackerData'); // 아주 오래된 버전 키
+                oldData = localStorage.getItem(LEGACY_HABIT_V2_KEY);
+                veryOldData = localStorage.getItem(LEGACY_HABIT_V1_KEY);
             } catch (error) {
                 // 저장소 접근 자체가 실패한 경우 데이터의 존재 여부를 알 수 없습니다.
                 // 빈 상태를 표시하되 저장 및 기본 데이터 생성을 막아, 보이지 않는 원본을 보호합니다.
@@ -707,7 +711,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     this._hadDataLoadError = true;
                     console.error('Habit tracker data load failed. Starting with a safe empty state without deleting the original data.', error);
                     try {
-                        localStorage.setItem('habitTrackerDataV2_integrated_corrupt_backup', JSON.stringify({
+                        localStorage.setItem(CORRUPT_HABIT_BACKUP_KEY, JSON.stringify({
                             timestamp: Date.now(),
                             data
                         }));
@@ -736,7 +740,7 @@ document.addEventListener('DOMContentLoaded', () => {
             // 통합 키의 habits: []는 유효한 사용자 상태이며, 오래된 키로 덮어쓰면 안 됩니다.
             if (!this._hadDataLoadError && !this._hasPersistedIntegratedData && (oldData || veryOldData)) {
                 console.log("Old data found and no new data exists. Migrating...");
-                this.migrateData(oldData || veryOldData, oldData ? 'habitTrackerDataV2' : 'habitTrackerData');
+                this.migrateData(oldData || veryOldData, oldData ? LEGACY_HABIT_V2_KEY : LEGACY_HABIT_V1_KEY);
             }
         },
         
@@ -1989,58 +1993,52 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         
         calculateHabitStats(habit) {
-            const sortedDates = Object.keys(habit.logs)
-                .filter(dateStr => {
-                    const parsedDate = this.parseDateString(dateStr);
-                    // 일정 변경으로 현재 비대상 요일이 된 과거 로그는 보존하되,
-                    // 완료 횟수·연속 달성 및 업적의 분자에는 포함하지 않습니다.
-                    return !Number.isNaN(parsedDate.getTime())
-                        && this.getDateString(parsedDate) === dateStr
-                        && this.isHabitCountableOnDate(habit, parsedDate);
-                })
-                .sort();
-            if (sortedDates.length === 0) return { currentStreak: 0, longestStreak: 0, totalCompletions: 0, completionRate: 0 };
-            
-            let totalCompletions = 0, longestStreak = 0;
-            let currentLongestStreak = 0;
-            let lastCompletionDate = null;
-            
-            sortedDates.forEach(dateStr => {
-                if (this.isHabitCompletedOn(habit, dateStr)) {
-                    totalCompletions++;
-                    const currentDate = this.parseDateString(dateStr);
-                    if (lastCompletionDate) {
-                        // 여러 해 동안 기록을 쉬었다가 재개한 경우에도 날짜를 하루씩
-                        // 순회하지 않습니다. 두 완료일 사이의 예정 요일 존재 여부를
-                        // 주 단위로 계산해 오래된 백업으로 인한 UI 멈춤을 방지합니다.
-                        const gapStart = new Date(lastCompletionDate);
-                        gapStart.setDate(gapStart.getDate() + 1);
-                        const gapEnd = new Date(currentDate);
-                        gapEnd.setDate(gapEnd.getDate() - 1);
-                        const missedPracticeDay = this.getHabitOpportunityCountsByWeekday(habit, gapStart, gapEnd)
-                            .some(count => count > 0);
-                        currentLongestStreak = missedPracticeDay ? 1 : currentLongestStreak + 1;
-                    } else {
-                        currentLongestStreak = 1;
-                    }
-                    longestStreak = Math.max(longestStreak, currentLongestStreak);
-                    lastCompletionDate = currentDate;
-                }
-            });
-            
-            // 마지막 완료 이후 어제까지 예정일을 놓쳤을 때만 연속 기록이 끊깁니다.
-            // 이미 전체 완료 기록에서 구한 마지막 연속 구간을 그대로 사용합니다.
-            let currentStreak = currentLongestStreak;
-            if (lastCompletionDate) {
-                const nextDate = new Date(lastCompletionDate);
-                nextDate.setDate(nextDate.getDate() + 1);
-                const yesterday = new Date();
-                yesterday.setDate(yesterday.getDate() - 1);
-                if (this.getHabitOpportunityCountsByWeekday(habit, nextDate, yesterday).some(count => count > 0)) {
-                    currentStreak = 0;
+            const today = this.normalizeLocalDate(new Date());
+            const createdDate = this.getHabitCreatedLocalDate(habit);
+            const completedDates = [];
+            if (today && createdDate) {
+                for (const dateStr of Object.keys(habit.logs)) {
+                    if (!this.isHabitCompletedOn(habit, dateStr)) continue;
+                    const date = this.parseDateString(dateStr);
+                    // 일정에서 빠진 과거 기록은 데이터에 남기고 완료 통계에서 제외합니다.
+                    if (date >= createdDate && date <= today && this.getDateString(date) === dateStr
+                        && this.isHabitForDate(habit, date)) completedDates.push(date);
                 }
             }
-            const completionRate = totalCompletions === 0 ? 0 : Math.round((totalCompletions / Math.max(1, totalCompletions + (this.getMissedCount(habit)))) * 100);
+            const totalCompletions = completedDates.length;
+            if (totalCompletions === 0) return { currentStreak: 0, longestStreak: 0, totalCompletions, completionRate: 0 };
+
+            completedDates.sort((a, b) => a - b);
+            let longestStreak = 0;
+            let currentLongestStreak = 0;
+            let lastCompletionDate = null;
+
+            for (const date of completedDates) {
+                if (lastCompletionDate) {
+                    const gapStart = new Date(lastCompletionDate);
+                    gapStart.setDate(gapStart.getDate() + 1);
+                    const gapEnd = new Date(date);
+                    gapEnd.setDate(gapEnd.getDate() - 1);
+                    const missedPracticeDay = this.getHabitOpportunityCountsByWeekday(habit, gapStart, gapEnd)
+                        .some(count => count > 0);
+                    currentLongestStreak = missedPracticeDay ? 1 : currentLongestStreak + 1;
+                } else {
+                    currentLongestStreak = 1;
+                }
+                longestStreak = Math.max(longestStreak, currentLongestStreak);
+                lastCompletionDate = date;
+            }
+            
+            // 마지막 완료 이후 어제까지 예정일을 놓쳤을 때만 연속 기록이 끊깁니다.
+            const nextDate = new Date(lastCompletionDate);
+            nextDate.setDate(nextDate.getDate() + 1);
+            const yesterday = new Date(today);
+            yesterday.setDate(yesterday.getDate() - 1);
+            const brokeStreak = this.getHabitOpportunityCountsByWeekday(habit, nextDate, yesterday).some(count => count > 0);
+            const currentStreak = brokeStreak ? 0 : currentLongestStreak;
+            const possible = this.getHabitOpportunityCountsByWeekday(habit, createdDate, today)
+                .reduce((total, count) => total + count, 0);
+            const completionRate = Math.round(totalCompletions / Math.max(totalCompletions, possible) * 100);
             return { currentStreak, longestStreak, totalCompletions, completionRate };
         },
 
@@ -2577,7 +2575,7 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         // ----- ACHIEVEMENTS -----
-        checkAchievement(id, forceUnlock = false) {
+        checkAchievement(id, forceUnlock = false, getHabitStats = habit => this.calculateHabitStats(habit)) {
             if (this.state.achievements[id]) return;
             const unlockConditions = {
                 'first_habit': () => this.state.habits.length > 0,
@@ -2657,13 +2655,13 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                     return false;
                 },
-                '7_day_streak': () => this.state.habits.some(h => this.calculateHabitStats(h).currentStreak >= 7),
-                '30_day_streak': () => this.state.habits.some(h => this.calculateHabitStats(h).currentStreak >= 30),
-                '180_day_streak': () => this.state.habits.some(h => this.calculateHabitStats(h).currentStreak >= 180),
-                '365_day_streak': () => this.state.habits.some(h => this.calculateHabitStats(h).currentStreak >= 365),
-                '100_completions': () => this.state.habits.some(h => this.calculateHabitStats(h).totalCompletions >= 100),
-                '500_completions': () => this.state.habits.some(h => this.calculateHabitStats(h).totalCompletions >= 500),
-                '1000_completions': () => this.state.habits.some(h => this.calculateHabitStats(h).totalCompletions >= 1000),
+                '7_day_streak': () => this.state.habits.some(h => getHabitStats(h).currentStreak >= 7),
+                '30_day_streak': () => this.state.habits.some(h => getHabitStats(h).currentStreak >= 30),
+                '180_day_streak': () => this.state.habits.some(h => getHabitStats(h).currentStreak >= 180),
+                '365_day_streak': () => this.state.habits.some(h => getHabitStats(h).currentStreak >= 365),
+                '100_completions': () => this.state.habits.some(h => getHabitStats(h).totalCompletions >= 100),
+                '500_completions': () => this.state.habits.some(h => getHabitStats(h).totalCompletions >= 500),
+                '1000_completions': () => this.state.habits.some(h => getHabitStats(h).totalCompletions >= 1000),
                 'archivist': () => this.state.habits.some(h => h.isArchived),
                 'explorer': () => Object.keys(this.state.visitedViews).length >= 6,
                 'comeback_king': () => false,
@@ -2677,7 +2675,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 this.showToast(`🏆 ${title}: ${description}`, 'success', 5000);
             }
         },
-        checkAllAchievements() { Object.keys(achievementList).forEach(id => this.checkAchievement(id)); },
+        checkAllAchievements() {
+            // 같은 체크 동작의 업적 검사에서만 재사용합니다. 다음 입력은 다시 계산합니다.
+            const statsByHabit = new Map();
+            const getHabitStats = habit => {
+                if (!statsByHabit.has(habit)) statsByHabit.set(habit, this.calculateHabitStats(habit));
+                return statsByHabit.get(habit);
+            };
+            Object.keys(achievementList).forEach(id => this.checkAchievement(id, false, getHabitStats));
+        },
         
         checkComebackAchievement(habit, dateStr, isChecked) {
             if (!isChecked) return;
@@ -2741,11 +2747,45 @@ document.addEventListener('DOMContentLoaded', () => {
 
         handleWipeAllData() {
             this.showConfirmDialog('🚨 완전 초기화', '정말로 모든 습관, 기록, 업적을 영구적으로 삭제하시겠습니까? 앱이 처음 상태(빈 화면)로 돌아갑니다.', () => {
+                if (isParentTrackerReplacementPending()) {
+                    this.showToast('전체 데이터 복원이 진행 중이어서 습관을 초기화하지 않았습니다.', 'error');
+                    return;
+                }
                 const previousState = this.createPersistableStateSnapshot();
-                this.state.habits = [];
-                this.state.achievements = {};
-                this.state.visitedViews = {};
-                if (!this.saveDataOrRollback(previousState, { allowCorruptDataReplacement: true })) return;
+                const removedBackups = [];
+                let wiped = false;
+                try {
+                    // 레거시 원본도 통합 백업에 포함되므로 완전 초기화에 함께 포함합니다.
+                    const backupKeys = [LEGACY_HABIT_V1_KEY, LEGACY_HABIT_V2_KEY, CORRUPT_HABIT_BACKUP_KEY];
+                    const backups = backupKeys.map(key => [key, localStorage.getItem(key)]);
+                    for (const [key, value] of backups) {
+                        if (value === null) continue;
+                        localStorage.removeItem(key);
+                        removedBackups.push([key, value]);
+                    }
+                    this.state.habits = [];
+                    this.state.achievements = {};
+                    this.state.visitedViews = {};
+                    wiped = this.saveDataOrRollback(previousState, { allowCorruptDataReplacement: true });
+                } catch (error) {
+                    this.restorePersistableStateSnapshot(previousState);
+                    console.error('Habit tracker complete reset failed.', error);
+                    this.showToast('습관 기록을 모두 초기화하지 못했습니다. 저장소 상태를 확인해주세요.', 'error');
+                } finally {
+                    if (!wiped) {
+                        let restoreFailed = false;
+                        for (const [key, value] of removedBackups) {
+                            try {
+                                localStorage.setItem(key, value);
+                            } catch (error) {
+                                restoreFailed = true;
+                                console.error('Failed to restore a retained habit backup after an unsuccessful reset.', error);
+                            }
+                        }
+                        if (restoreFailed) this.showToast('습관 초기화에 실패했고 일부 구버전 백업을 되돌리지 못했습니다.', 'error');
+                    }
+                }
+                if (!wiped) return;
                 try {
                     localStorage.setItem('habitTrackerInitialized', 'true');
                 } catch (error) {

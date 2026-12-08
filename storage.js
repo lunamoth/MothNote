@@ -3461,6 +3461,29 @@ const NOTESNOOK_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
 const NOTESNOOK_MAX_ENTRIES = 20000;
 const NOTESNOOK_UTF8_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+const hasNotesnookFrontmatter = content => {
+    const header = /^---[ \t]*(?:\r\n|\r|\n)([\s\S]*?)(?:\r\n|\r|\n)---[ \t]*(?=\r\n|\r|\n|$)/.exec(content);
+    if (!header) return false;
+
+    // Notesnook의 헤더는 여러 최상위 YAML 필드를 함께 내보냅니다. 수평선
+    // 사이에 있는 단독 Tags: 문장이나 Markdown 문단은 원문으로 보존합니다.
+    const metadataKeys = new Set(['title', 'created_at', 'updated_at', 'tags']);
+    const found = new Set();
+    let hasField = false;
+    for (const line of header[1].split(/\r\n?|\n/)) {
+        if (!line.trim()) continue;
+        const field = /^([a-z][\w-]*)[ \t]*:(?=[ \t]|$)/i.exec(line);
+        if (field) {
+            hasField = true;
+            const key = field[1].toLowerCase();
+            if (metadataKeys.has(key)) found.add(key);
+        } else if (!hasField || !/^(?:[ \t]+\S|-[ \t]+\S)/.test(line)) {
+            return false;
+        }
+    }
+    return found.size >= 2;
+};
+
 const parseNotesnookZip = async (archiveBuffer) => {
     if (!(archiveBuffer instanceof ArrayBuffer) || archiveBuffer.byteLength > NOTESNOOK_MAX_ZIP_BYTES) {
         throw new Error('ZIP 파일이 너무 크거나 읽을 수 없습니다. (최대 512MB)');
@@ -3827,13 +3850,8 @@ const parseNotesnookZip = async (archiveBuffer) => {
         // Notesnook ZIP은 일반 Markdown만 지원합니다. Markdown + Frontmatter의
         // YAML 제목/날짜/태그/고정 상태는 해석하지 않으며, 해당 내보내기 형식은
         // 본문 메타데이터가 노트로 유입되지 않도록 저장 전에 명시적으로 거부합니다.
-        // 파일 맨 앞의 --- 구분자 쌍과 Notesnook 내보내기 메타데이터 키를 함께
-        // 확인하므로 일반 Markdown의 수평선(---)은 거부하지 않습니다.
-        if (/^---[\r\n]/.test(contentForMetadata)) {
-            const closingMarker = /[\r\n]---[ \t]*(?=[\r\n]|$)/.exec(contentForMetadata);
-            if (closingMarker && /^[ \t]*(?:title|created_at|updated_at|tags)[ \t]*:/im.test(contentForMetadata.slice(0, closingMarker.index))) {
-                throw new Error('Notesnook Markdown + Frontmatter ZIP은 지원하지 않습니다. Notesnook에서 일반 Markdown 형식으로 내보낸 ZIP을 선택해주세요.');
-            }
+        if (hasNotesnookFrontmatter(contentForMetadata)) {
+            throw new Error('Notesnook Markdown + Frontmatter ZIP은 지원하지 않습니다. Notesnook에서 일반 Markdown 형식으로 내보낸 ZIP을 선택해주세요.');
         }
         // 첫 H1은 제목 필드 결정에만 사용하고, Markdown 본문에는 손대지 않습니다.
         // CommonMark의 ATX 제목은 들여쓰기가 최대 3칸이며, 탭/4칸 들여쓰기는
