@@ -1276,8 +1276,8 @@
             toFiniteNumber(maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24)) ?? 0,
             toFiniteNumber(current?.wind_gusts_10m) ?? 0
         );
-        const uvValue = getAirQualityMetrics(aqiData, dailyData, current?.time).uvValue;
         const air = getAirQualityMetrics(aqiData, dailyData, current?.time);
+        const uvValue = air.uvValue;
         const todayHigh = toFiniteNumber(dailyData?.temperature_2m_max?.[0]);
         const todayLow = toFiniteNumber(dailyData?.temperature_2m_min?.[0]);
         const diurnalRange = todayHigh !== null && todayLow !== null ? todayHigh - todayLow : null;
@@ -1287,8 +1287,15 @@
         const severeWeatherCode = getSevereWeatherCode(current, hourly, 24);
         if (THUNDERSTORM_CODES.has(severeWeatherCode)) risks.push({ label: '뇌우', severity: 3 });
         else if (severeWeatherCode === 82) risks.push({ label: '강한 소나기', severity: 3 });
-        if ((toFiniteNumber(maxRainProb) ?? 0) >= 65 || (toFiniteNumber(rainSum24) ?? 0) >= 5) risks.push({ label: `강수 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 3 });
-        else if ((toFiniteNumber(maxRainProb) ?? 0) >= 40 || (toFiniteNumber(rainSum24) ?? 0) > 0) risks.push({ label: `비 가능성 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 2 });
+        if (maxRainProb >= 65) {
+            risks.push({ label: `강수확률 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 3 });
+        } else if (rainSum24 >= 5) {
+            risks.push({ label: `예상 강수량 ${formatWithUnit(rainSum24, 1, ' mm')}`, severity: 3 });
+        } else if (maxRainProb >= 40) {
+            risks.push({ label: `강수확률 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 2 });
+        } else if (rainSum24 > 0) {
+            risks.push({ label: '강수 가능', severity: 2 });
+        }
         if (maxGust >= 50) risks.push({ label: `돌풍 ${formatWithUnit(maxGust, 0, ' km/h')}`, severity: 3 });
         else if (maxGust >= 35) risks.push({ label: `바람 ${formatWithUnit(maxGust, 0, ' km/h')}`, severity: 2 });
         if ((toFiniteNumber(uvValue) ?? 0) >= 8) risks.push({ label: `자외선 ${formatNumber(uvValue, 1)}`, severity: 3 });
@@ -1411,6 +1418,7 @@
         else if ((toFiniteNumber(maxRainProb) ?? 0) >= 40) action = `비 가능성이 있어 우산 여부와 강수 시간대를 확인하는 것이 좋습니다.`;
         else if (air.hasAirQualityWarning) action = '대기질 주의 신호가 있어 외출 전 대기질을 확인하고 야외활동 강도를 조절하는 것이 좋습니다.';
         else if ((toFiniteNumber(air.uvValue) ?? 0) >= 6) action = `낮 시간대 ${uvText} 신호가 있어 자외선 차단을 챙기세요.`;
+        else if (topRisk?.severity >= 2) action = `오늘은 ${topRisk.label}에 유의해 주세요. 외출 전 시간별 예보를 확인해 주세요.`;
         else if (!air.hasAirQualityAssessment || toFiniteNumber(air.uvValue) === null) action = '대기질 또는 자외선 자료가 부족해 외출 적합 여부를 판단할 수 없습니다. 외출 전 최신 정보를 확인해 주세요.';
         else if (!hasCompleteForecastWindow(hourly, current?.time, ['precipitation_probability', 'precipitation', 'wind_gusts_10m', 'weather_code'], 24)
             || !hasCompleteHourlyWindow(hourly, ['visibility'], startIndex, 12)) {
@@ -1857,7 +1865,7 @@
         const closestTimeIndex = getClosestHourlyIndex(current.time, hourly);
         if (DOM.currentApparentTemp) DOM.currentApparentTemp.textContent = formatWithUnit(getCurrentObservation(current, hourly, 'apparent_temperature', closestTimeIndex), 0, '°C', 'N/A');
         if (DOM.currentHumidity) DOM.currentHumidity.textContent = formatWithUnit(getCurrentObservation(current, hourly, 'relative_humidity_2m', closestTimeIndex), 0, '%', 'N/A');
-        if (DOM.currentPrecipitation) DOM.currentPrecipitation.textContent = formatWithUnit(getCurrentObservation(current, hourly, 'precipitation', closestTimeIndex), 1, ' mm', 'N/A');
+        if (DOM.currentPrecipitation) DOM.currentPrecipitation.textContent = formatWithUnit(current.precipitation, 1, ' mm', 'N/A');
     }
 
     function observationItem(icon, label, value, hint) {
@@ -1888,13 +1896,17 @@
         const temp = observation('temperature_2m', 'temperature');
         const apparent = observation('apparent_temperature');
         const humidity = observation('relative_humidity_2m');
-        const precipitation = observation('precipitation');
-        const precipitationProbability = getHourlyValue(hourly, 'precipitation_probability', index);
+        // 현재 자료와 시간별 예보의 강수량·돌풍 집계 구간은 길이가 다릅니다.
+        // 현재값이 비어 있으면 시간별 값을 대신 표시하지 않습니다.
+        const precipitation = toFiniteNumber(current.precipitation);
+        const intervalIndex = getPrecipitationStartIndex(hourly, current.time);
+        const precipitationProbability = getHourlyValue(hourly, 'precipitation_probability', intervalIndex);
+        const precipitationIntervalEnd = formatTime(hourly?.time?.[intervalIndex]);
         const cloudCover = observation('cloud_cover');
         const pressure = observation('pressure_msl') ?? observation('surface_pressure');
         const windSpeed = observation('wind_speed_10m', 'windspeed');
         const windDirection = observation('wind_direction_10m', 'winddirection');
-        const windGust = observation('wind_gusts_10m');
+        const windGust = toFiniteNumber(current.wind_gusts_10m);
         const dewPoint = calculateDewPoint(temp, humidity);
         const windChill = calculateWindChill(temp, windSpeed);
 
@@ -1902,7 +1914,8 @@
             observationItem('🌡️', '체감온도', formatWithUnit(apparent, 0, '°C'), windChill === null ? '체감온도 API 기준입니다' : `바람냉각 추정 ${formatWithUnit(windChill, 0, '°C')}`),
             observationItem('💧', '상대습도', formatWithUnit(humidity, 0, '%'), `이슬점 약 ${formatWithUnit(dewPoint, 1, '°C')}`),
             observationItem('🍃', '바람', formatWithUnit(windSpeed, 1, ' km/h'), `${degreesToCardinal(windDirection)} · 돌풍 ${formatWithUnit(windGust, 1, ' km/h')}`),
-            observationItem('☔', '강수', formatWithUnit(precipitation, 1, ' mm'), `시간당 강수확률 ${formatWithUnit(precipitationProbability, 0, '%')}`),
+            observationItem('☔', '강수', formatWithUnit(precipitation, 1, ' mm'),
+                intervalIndex < 0 ? '시간별 강수확률 —' : `~${precipitationIntervalEnd} 강수확률 ${formatWithUnit(precipitationProbability, 0, '%')}`),
             observationItem('☁️', '구름량', formatWithUnit(cloudCover, 0, '%'), cloudHint(cloudCover)),
             observationItem('🧭', '기압', formatWithUnit(pressure, 0, ' hPa'), pressureHint(pressure))
         ].join(''));

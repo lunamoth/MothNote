@@ -2559,13 +2559,11 @@ document.addEventListener('DOMContentLoaded', () => {
                         tooltip: {
                             callbacks: {
                                 footer: function(tooltipItems) {
-                                    let total = 0;
-                                    tooltipItems.forEach(item => total += item.parsed.y);
-                                    if (total > 0) {
-                                        const completed = tooltipItems.find(i => i.dataset.label === '성공')?.parsed.y || 0;
-                                        return `달성률: ${Math.round(completed / total * 100)}%`;
-                                    }
-                                    return '';
+                                    const day = tooltipItems[0]?.dataIndex;
+                                    const total = possible[day];
+                                    return total > 0
+                                        ? `달성률: ${Math.round(completed[day] / total * 100)}%`
+                                        : '';
                                 }
                             }
                         }

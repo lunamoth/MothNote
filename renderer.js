@@ -7,7 +7,7 @@ import {
     itemTemplate, saveStatusIndicator,
     formatDate, sortNotes, showToast
 } from './components.js';
-import { toYYYYMMDD } from './itemActions.js';
+import { toYYYYMMDD, preserveUnchangedEditorTitle, preserveUnchangedEditorContent } from './itemActions.js';
 import { setSanitizedHtml } from './sanitizer.js';
 // [수정] 정적 임포트를 제거합니다. 이제 동적으로 불러올 것입니다.
 // import { marked } from './marked.esm.js';
@@ -616,11 +616,17 @@ export const renderEditor = async () => {
     const hasProtectedDraft = editorWasBoundToActiveNote
         && state.isDirty
         && state.dirtyNoteId === activeNoteIdAtStart;
-    if (!editorWasBoundToActiveNote || (!hasProtectedDraft && document.activeElement !== noteTitleInput)) {
-        noteTitleInput.value = activeNote.title ?? '';
-    }
-    if (!editorWasBoundToActiveNote || (!hasProtectedDraft && document.activeElement !== noteContentTextarea)) {
-        noteContentTextarea.value = activeNote.content ?? '';
+    if (!hasProtectedDraft) {
+        const savedTitle = activeNote.title ?? '';
+        const savedContent = activeNote.content ?? '';
+        // 목록에서 이름을 저장하는 동안 읽기 전용 제목 칸에도 포커스가 갈 수 있습니다.
+        // 저장본과 다른 값을 갱신하되, 줄바꿈 정규화만 다른 경우에는 커서를 유지합니다.
+        if (!editorWasBoundToActiveNote || preserveUnchangedEditorTitle(savedTitle, noteTitleInput.value) !== savedTitle) {
+            noteTitleInput.value = savedTitle;
+        }
+        if (!editorWasBoundToActiveNote || preserveUnchangedEditorContent(savedContent, noteContentTextarea.value) !== savedContent) {
+            noteContentTextarea.value = savedContent;
+        }
     }
     editorBoundNoteId = activeNoteIdAtStart;
 

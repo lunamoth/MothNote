@@ -2730,48 +2730,48 @@
 
         const startRecWithFat = AppState.records.find(r => r.fat);
         if(startRecWithFat && lastRec.fat) {
+             const hasComparison = startRecWithFat.date !== lastRec.date;
              const startFatKg = startRecWithFat.weight * (startRecWithFat.fat/100);
              const currFatKg = lastRec.weight * (lastRec.fat/100);
-             const fatLoss = MathUtil.diff(startFatKg, currFatKg);
+             const fatLoss = startFatKg - currFatKg;
              
-             const startLeanKg = startRecWithFat.weight * (1 - startRecWithFat.fat/100);
-             const currLeanKg = lastRec.weight * (1 - lastRec.fat/100);
-             const leanLoss = MathUtil.diff(startLeanKg, currLeanKg);
-             
-             const totalLoss = fatLoss + leanLoss;
-             const fatRatio = totalLoss > 0 ? (fatLoss/totalLoss)*100 : 0;
-             
-             AppState.getEl('netChangeDisplay').innerText = `지방 ${fatLoss.toFixed(1)}kg 감량`;
-             AppState.getEl('netChangeSubDisplay').innerText = `(감량분의 ${Math.round(fatRatio)}%가 지방)`;
+             const startLeanKg = startRecWithFat.weight - startFatKg;
+             const currLeanKg = lastRec.weight - currFatKg;
+             const leanLoss = startLeanKg - currLeanKg;
+             const totalLoss = MathUtil.diff(startRecWithFat.weight, lastRec.weight);
+             const hasFatShare = totalLoss > 0 && fatLoss >= 0 && leanLoss >= 0;
+
+             AppState.getEl('netChangeDisplay').innerText = hasComparison
+                 ? `추정 지방량 ${formatSignedKg(MathUtil.round(-fatLoss))}` : '-';
+             AppState.getEl('netChangeSubDisplay').innerText = hasFatShare
+                 ? `(순감량의 ${Math.round(fatLoss / totalLoss * 100)}%가 지방)`
+                 : hasComparison ? '첫 체지방 측정 대비' : '체지방 기록 2건 필요';
              
              const balance = (currLeanKg / currFatKg).toFixed(2);
              const balEl = AppState.getEl('bodyCompBalanceDisplay');
              if(balEl) balEl.innerText = `${balance} : 1`;
              
              const trendEl = AppState.getEl('bodyCompTrendDisplay');
-             if(trendEl) trendEl.innerText = `근육 ${leanLoss > 0 ? '-' : '+'}${Math.abs(leanLoss).toFixed(1)}kg`;
+             if (trendEl) {
+                 trendEl.innerText = hasComparison
+                     ? `추정 제지방 ${formatSignedKg(MathUtil.diff(currLeanKg, startLeanKg))}` : '-';
+             }
              
              const mlCard = AppState.getEl('muscleLossCard');
              const mlDisplay = AppState.getEl('muscleLossDisplay');
              if(mlCard) {
                  if (leanLoss > 0 && totalLoss > 2 && (leanLoss / totalLoss) > 0.4) {
                      mlCard.style.display = 'block';
-                     mlDisplay.innerText = `${((leanLoss/totalLoss)*100).toFixed(0)}% 근손실`;
+                     mlDisplay.innerText = `감량분의 ${Math.round(leanLoss / totalLoss * 100)}%`;
                      DomUtil.setTextColor(mlDisplay, 'danger');
                  } else {
                      mlCard.style.display = 'none';
                  }
              }
 
-             // --- [NEW] v3.0.71 LBM Retention ---
              const lbmRetEl = AppState.getEl('lbmRetentionDisplay');
-             if(lbmRetEl) {
-                 if (totalLoss > 0) {
-                    const lbmRetention = ((totalLoss - Math.max(0, leanLoss)) / totalLoss) * 100;
-                    lbmRetEl.innerText = `${lbmRetention.toFixed(1)}%`;
-                 } else {
-                     lbmRetEl.innerText = '-';
-                 }
+             if (lbmRetEl) {
+                 lbmRetEl.innerText = hasComparison ? `${(currLeanKg / startLeanKg * 100).toFixed(1)}%` : '-';
              }
 
         } else {
@@ -2816,23 +2816,22 @@
             DomUtil.setTextColor(cvStatEl, color);
         }
 
-        const now = new Date();
-        const thirtyDaysAgo = new Date(); thirtyDaysAgo.setDate(now.getDate()-30);
-        const recentRecs30 = AppState.records.filter(r => DateUtil.parse(r.date) >= thirtyDaysAgo);
-        const uniqueDays = new Set(recentRecs30.map(r => r.date)).size;
-        const score = Math.min(100, Math.round((uniqueDays / 30) * 100));
+        const recentRecs30 = getRecentRecordsByDays(30);
+        const score = Math.round(recentRecs30.length / 30 * 100);
         AppState.getEl('consistencyDisplay').innerText = `${score}%`;
-        
+
+        let observedDays = 0;
+        let lossDays = 0;
+        for (let i = 1; i < recentRecs30.length; i++) {
+            const previous = recentRecs30[i - 1];
+            const current = recentRecs30[i];
+            if (!isNextCalendarDay(previous, current)) continue;
+            observedDays++;
+            if (current.weight < previous.weight) lossDays++;
+        }
         const lcEl = AppState.getEl('lossConsistencyDisplay');
-        if(recentRecs30.length > 1) {
-            let lossDays = 0;
-            for(let i=1; i<recentRecs30.length; i++) {
-                if(recentRecs30[i].weight < recentRecs30[i-1].weight) lossDays++;
-            }
-            const lossConsistency = (lossDays / (recentRecs30.length - 1)) * 100;
-            if(lcEl) lcEl.innerText = `${lossConsistency.toFixed(0)}%`;
-        } else {
-            if(lcEl) lcEl.innerText = '-';
+        if (lcEl) {
+            lcEl.innerText = observedDays > 0 ? `${Math.round(lossDays / observedDays * 100)}%` : '-';
         }
 
         const remW = MathUtil.diff(s.current, AppState.settings.goal1);
@@ -3388,20 +3387,26 @@
             }
         }
 
-        // 38. 요요 경고 (Rebound Warning) 
+        // 38. 실제로 체중이 내려간 뒤의 반등을 집계합니다.
         const recentMonthRecords = getRecentRecordsByDays(30);
-        if (AppState.records.length > 30 && recentMonthRecords.length >= 2) {
-            const periodRecs = recentMonthRecords;
-            const pMax = MathUtil.max(periodRecs.map(r => r.weight));
-            const pMin = MathUtil.min(periodRecs.map(r => r.weight));
-            const totalDrop = pMax - pMin;
-            
-            const regained = s.current - pMin;
-            
-            if (totalDrop > 2.0 && regained > totalDrop * 0.5) {
-                htmlLines.push(`<li class="insight-item text-danger"><span class="insight-label">⚠️ 요요 경계령:</span> "최근 한 달간 힘들게 뺀 살의 <strong>절반 이상</strong>이 다시 쪘습니다. 단순한 변동이 아니라 '요요 현상'이 시작된 것일 수 있습니다. 다시 긴장감을 가지세요!"</li>`);
-            } else if (totalDrop > 2.0 && regained > totalDrop * 0.3) {
-                 htmlLines.push(`<li class="insight-item"><span class="insight-label">🚧 주의 구간:</span> "최저 체중 대비 <strong>30% 정도</strong> 반등했습니다. 보상 심리로 인해 식단이 느슨해지지 않았는지 점검해보세요."</li>`);
+        if (AppState.records.length > 30 && recentMonthRecords.length >= 3) {
+            let peak = recentMonthRecords[0].weight;
+            let largestDrop = 0;
+            let weightAfterDrop = peak;
+            for (const { weight } of recentMonthRecords) {
+                const drop = MathUtil.diff(peak, weight);
+                if (drop > largestDrop) {
+                    largestDrop = drop;
+                    weightAfterDrop = weight;
+                }
+                peak = Math.max(peak, weight);
+            }
+
+            const regained = MathUtil.diff(recentMonthRecords.at(-1).weight, weightAfterDrop);
+            if (largestDrop > 2 && regained > largestDrop * 0.3) {
+                const share = Math.round(regained / largestDrop * 100);
+                const warning = regained > largestDrop * 0.5;
+                htmlLines.push(`<li class="insight-item${warning ? ' text-danger' : ''}"><span class="insight-label">⚠️ 체중 반등:</span> 최근 30일 기록에서 ${largestDrop.toFixed(1)}kg 줄어든 뒤 ${regained.toFixed(1)}kg 늘었습니다. <strong>감소폭의 ${share}%</strong>에 해당합니다.</li>`);
             }
         }
         
@@ -3606,8 +3611,14 @@
                     newLows++;
                 }
             }
-            const freq = (AppState.records.length / newLows).toFixed(1);
-             htmlLines.push(`<li class="insight-item"><span class="insight-label">👖 스키니 진 지수:</span> "평균적으로 <strong>${freq}일</strong>마다 최저 체중을 경신하고 있습니다. 다음 신기록까지 화이팅!"</li>`);
+            if (newLows > 0) {
+                const elapsedDays = DateUtil.daysBetween(
+                    DateUtil.parse(AppState.records[0].date),
+                    DateUtil.parse(AppState.records.at(-1).date)
+                );
+                const daysPerNewLow = (elapsedDays / newLows).toFixed(1);
+                htmlLines.push(`<li class="insight-item"><span class="insight-label">👖 최저 체중 경신:</span> 전체 기록 기간에 ${newLows}번 경신했습니다. <strong>${daysPerNewLow}일당 1회</strong>입니다.</li>`);
+            }
         }
 
         // 59. 앵커링 효과 (Anchoring)
