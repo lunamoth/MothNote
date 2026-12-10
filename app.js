@@ -696,8 +696,18 @@ class Dashboard {
         const refreshVisibleWeather = () => {
             if (!document.hidden && this.internalState.clockPanelVisible) void this.fetchWeather();
         };
+        let weatherRefreshTimer = null;
+        const startWeatherRefreshTimer = () => {
+            if (weatherRefreshTimer === null) {
+                weatherRefreshTimer = setInterval(refreshVisibleWeather, DASHBOARD_WEATHER_REFRESH_CHECK_MS);
+            }
+        };
+        const stopWeatherRefreshTimer = () => {
+            if (weatherRefreshTimer !== null) clearInterval(weatherRefreshTimer);
+            weatherRefreshTimer = null;
+        };
         refreshVisibleWeather();
-        const weatherRefreshTimer = setInterval(refreshVisibleWeather, DASHBOARD_WEATHER_REFRESH_CHECK_MS);
+        startWeatherRefreshTimer();
         document.addEventListener('visibilitychange', refreshVisibleWeather);
         window.addEventListener('online', refreshVisibleWeather);
         this.renderCalendar(); this._setupCalendarEvents();
@@ -705,10 +715,21 @@ class Dashboard {
         this._setupHabitTrackerEvents();
         // [기능 추가] 다이어트 챌린지 이벤트 설정
         this._setupDietChallengeEvents();
-        window.addEventListener('unload', () => {
-            clearInterval(weatherRefreshTimer);
+        // unload는 생략될 수 있습니다. pagehide에서는 정리하고 BFCache 복귀 시 재개합니다.
+        window.addEventListener('pagehide', () => {
+            stopWeatherRefreshTimer();
             this.internalState.weatherFetchController?.abort();
+            // 복귀 직후 취소된 요청을 재사용하지 않도록 요청 소유권을 해제합니다.
+            this.internalState.weatherFetchController = null;
+            this.internalState.weatherFetchPromise = null;
+            this.internalState.weatherFetchKey = null;
             this._stopClocks();
+        });
+        window.addEventListener('pageshow', event => {
+            if (!event.persisted) return;
+            startWeatherRefreshTimer();
+            if (this.internalState.clockPanelVisible) this._startClocks();
+            refreshVisibleWeather();
         });
     }
     
@@ -2027,12 +2048,13 @@ const setupFeatureToggles = () => {
 const initializeDragAndDrop = () => { setupDragAndDrop(folderList, CONSTANTS.ITEM_TYPE.FOLDER); setupDragAndDrop(noteList, CONSTANTS.ITEM_TYPE.NOTE); setupNoteToFolderDrop(); };
 
 const setupGlobalEventListeners = () => {
-    window.addEventListener('unload', () => {
-        // 교체 가져오기가 성공해 기존 세션을 비운 뒤 자동 재시작하는 동안에는
-        // 메모리에 남은 가져오기 전 선택 상태를 다시 세션에 기록하지 않습니다.
+    const persistSessionOnExit = () => {
+        // 교체 가져오기 직후 오래된 세션을 다시 쓰지 않습니다.
         if (window.isImporting) return;
         saveSession();
-    });
+    };
+    // unload에 의존하지 않고 동기 세션 저장을 가시성 변경 및 pagehide에서 수행합니다.
+    window.addEventListener('pagehide', persistSessionOnExit);
     
     // [BUG FIX] visibilitychange 이벤트 핸들러를 async로 만들고 내부 함수들을 await 합니다.
     document.addEventListener('visibilitychange', async () => {
@@ -2040,6 +2062,7 @@ const setupGlobalEventListeners = () => {
             // 가져오기 중에는 flush 단계에서 기존 편집 내용을 이미 저장했습니다.
             // 적용 완료 후 재시작 전의 이전 메모리 상태로 다시 저장하지 않습니다.
             if (window.isImporting) return;
+            persistSessionOnExit();
 
             // [MAJOR BUG FIX] 다른 데이터 조작 경로와 같은 순서로 인라인 이름 변경을 먼저 확정합니다.
             // 편집 저장으로 목록이 다시 렌더링된 뒤 이름 변경 DOM이 사라지는 경합을 피합니다.

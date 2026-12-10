@@ -3722,7 +3722,8 @@
         function sync(hint) {
             const zoneChanged = setZone(hint || zone || readRecord(locationPrefix + 'forecast')?.zone);
             const newDay = dateFormatter && today !== localDate();
-            if (zoneChanged || (!controller && (!lastLoad || newDay || hadErrors || Date.now() - lastLoad >= forecastLifetime))) {
+            const now = Date.now();
+            if (zoneChanged || (!controller && (!lastLoad || newDay || hadErrors || now < lastLoad || now - lastLoad >= forecastLifetime))) {
                 void loadMonth();
             }
         }
@@ -4860,7 +4861,10 @@
       if(document.hidden)return;
       updateCurrentMarkers();
       const now=Date.now();
-      if(!pending&&(now-lastAttempt>=5*60*1000)&&(!state.fetchedAt||now-state.fetchedAt>=30*60*1000||state.days[0]!==todayLocal()))void load();
+      // 시스템 시각이 뒤로 이동하면 미래 시각의 요청/캐시를 만료된 것으로 처리합니다.
+      const retryDue=!lastAttempt||now<lastAttempt||now-lastAttempt>=5*60*1000;
+      const refreshDue=!state.fetchedAt||now<state.fetchedAt||now-state.fetchedAt>=30*60*1000||state.days[0]!==todayLocal();
+      if(!pending&&retryDue&&refreshDue)void load();
      }
      let timer=null;
      function startTimer(){if(timer===null)timer=setInterval(tick,60*1000)}

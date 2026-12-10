@@ -738,9 +738,12 @@ document.addEventListener('DOMContentLoaded', () => {
             
             // 레거시 마이그레이션은 현재 통합 데이터가 '없을 때'만 합니다.
             // 통합 키의 habits: []는 유효한 사용자 상태이며, 오래된 키로 덮어쓰면 안 됩니다.
-            if (!this._hadDataLoadError && !this._hasPersistedIntegratedData && (oldData || veryOldData)) {
+            // 빈 문자열도 저장된 레거시 원본입니다. 값이 없다는 뜻의 null과 구분해
+            // 손상 원본을 기본 습관으로 가리거나 다른 세대의 원본으로 조용히 대체하지 않습니다.
+            if (!this._hadDataLoadError && !this._hasPersistedIntegratedData && (oldData !== null || veryOldData !== null)) {
                 console.log("Old data found and no new data exists. Migrating...");
-                this.migrateData(oldData || veryOldData, oldData ? LEGACY_HABIT_V2_KEY : LEGACY_HABIT_V1_KEY);
+                const hasV2Data = oldData !== null;
+                this.migrateData(hasV2Data ? oldData : veryOldData, hasV2Data ? LEGACY_HABIT_V2_KEY : LEGACY_HABIT_V1_KEY);
             }
         },
         
