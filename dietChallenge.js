@@ -678,6 +678,7 @@
             formEditSource: null,
             inlineEditDraft: null,
             statsCache: null,
+            statsCacheDate: null,
             isDirty: true,
             calendarViewDate: new Date(),
             medicalNarrativePlainText: '',
@@ -1195,7 +1196,7 @@
         bindClick('recordBtn', addRecord);
         bindClick('badge-toggle-header', toggleBadges);
         bindClick('chartBackdrop', closeAllExpands);
-        bindClick('btn-generate-medical-narrative', () => renderMedicalNarrativeReport(AppState.state.statsCache || analyzeRecords(AppState.records), true));
+        bindClick('btn-generate-medical-narrative', () => renderMedicalNarrativeReport(getCurrentRecordStats(), true));
         bindClick('btn-copy-medical-narrative', copyMedicalNarrativeReport);
         bindClick('btn-download-medical-narrative', downloadMedicalNarrativeReport);
         bindClick('btn-print-medical-narrative', printMedicalNarrativeReport);
@@ -1421,7 +1422,11 @@
     window.addEventListener('pagehide', flushPendingStorageWrites);
     window.addEventListener('beforeunload', flushPendingStorageWrites);
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') flushPendingStorageWrites();
+        if (document.visibilityState === 'hidden') {
+            flushPendingStorageWrites();
+        } else if (AppState.state.statsCacheDate && AppState.state.statsCacheDate !== DateUtil.format(new Date())) {
+            updateUI();
+        }
     });
 
     function showToast(message) {
@@ -2107,6 +2112,19 @@
     }
 
     // --- 4. 메인 렌더링 함수 ---
+    function getCurrentRecordStats() {
+        const today = DateUtil.format(new Date());
+        const state = AppState.state;
+        // 최근 7일·30일과 주간·월간 비교는 기록이 그대로여도 날짜가 바뀌면 달라집니다.
+        if (state.isDirty || state.statsCacheDate !== today) {
+            state.statsCache = analyzeRecords(AppState.records);
+            state.statsCacheDate = today;
+            state.isDirty = false;
+            state.medicalNarrativePlainText = '';
+        }
+        return state.statsCache;
+    }
+
     function updateUI() {
         // 테마/필터/설정 변경도 전체 표를 다시 그립니다. 렌더링 전에 현재 입력값을
         // 메모리 초안으로 옮겨, 저장 버튼을 누르기 전의 인라인 편집이 사라지지 않게 합니다.
@@ -2126,11 +2144,7 @@
             AppState.state.hasRenderedNonEmptyRecords = true;
         }
 
-        if(AppState.state.isDirty) {
-            AppState.state.statsCache = analyzeRecords(AppState.records);
-            AppState.state.isDirty = false;
-        }
-        const s = AppState.state.statsCache;
+        const s = getCurrentRecordStats();
         const monthlyWeights = s.monthlyWeights ?? [];
         
         renderStats(s);
@@ -4965,8 +4979,9 @@
     }
 
     function ensureMedicalNarrativeText() {
+        const stats = getCurrentRecordStats();
         if (!AppState.state.medicalNarrativePlainText && AppState.records.length > 0) {
-            const report = buildMedicalNarrativeReport(AppState.state.statsCache || analyzeRecords(AppState.records));
+            const report = buildMedicalNarrativeReport(stats);
             AppState.state.medicalNarrativePlainText = report.plainText;
         }
         return AppState.state.medicalNarrativePlainText || '';
@@ -5014,7 +5029,7 @@
 
     function printMedicalNarrativeReport() {
         if (AppState.records.length === 0) return showToast('인쇄할 리포트가 없습니다. 먼저 기록을 입력해주세요.');
-        renderMedicalNarrativeReport(AppState.state.statsCache || analyzeRecords(AppState.records));
+        renderMedicalNarrativeReport(getCurrentRecordStats());
         document.body.classList.add('print-narrative-only');
         window.print();
         setTimeout(() => document.body.classList.remove('print-narrative-only'), 1000);
@@ -6968,7 +6983,7 @@
                 const w = Math.floor(AppState.records[i].weight);
                 if(w < currentInt) {
                     const nowD = DateUtil.parse(AppState.records[i].date);
-                    const days = Math.ceil((nowD - startDate)/(1000*3600*24));
+                    const days = DateUtil.daysBetween(startDate, nowD);
                     rows.push(`<tr><td>🎉 ${w}kg대 진입</td><td>${DomUtil.escapeHtml(AppState.records[i].date)}</td><td>${days}일 소요</td></tr>`);
                     currentInt = w;
                     startDate = nowD;

@@ -1917,9 +1917,7 @@ const _handleRenameEnd = async (id, type, nameSpan, shouldSave) => {
             // 목록 이름 변경도 전체 상태를 다시 렌더링할 수 있으므로, 현재 편집 버퍼를 먼저 확정합니다.
             // 특히 검색 결과에서 제목을 바꾸면 활성 노트가 목록에서 사라질 수 있어 저장 실패 상태에서는 데이터 유실로 이어집니다.
             if (!(await saveCurrentNoteIfChanged())) {
-                setState({ renamingItemId: null });
-                if (nameSpan) nameSpan.textContent = originalName;
-                showToast('변경사항 저장에 실패하여 이름 변경을 취소했습니다.', CONSTANTS.TOAST_TYPE.ERROR);
+                showToast('노트 저장에 실패했습니다. 입력한 이름은 유지됩니다. Enter로 다시 저장하거나 Esc로 취소할 수 있습니다.', CONSTANTS.TOAST_TYPE.ERROR);
                 result = false;
                 return result;
             }
@@ -1961,9 +1959,6 @@ const _handleRenameEnd = async (id, type, nameSpan, shouldSave) => {
             result = updateResult.success;
             if (result) {
                 clearRenameEmergencyBackup(id, type);
-            } else {
-                setState({ renamingItemId: null });
-                if (nameSpan) nameSpan.textContent = originalName;
             }
 
             return result;
@@ -1976,18 +1971,24 @@ const _handleRenameEnd = async (id, type, nameSpan, shouldSave) => {
                 try { pendingRenameCleanup(); } catch (cleanupError) { console.warn('Rename listener cleanup failed:', cleanupError); }
                 pendingRenameCleanup = null;
             }
-            setState({ renamingItemId: null });
             result = false;
             return result;
         } finally {
-            if (resolvePendingRename) {
-                resolvePendingRename(result);
-                resolvePendingRename = null;
-            }
-            pendingRenamePromise = null;
-            if (pendingRenameDraft?.id === id) {
-                pendingRenameDraft = null;
+            if (!result && pendingRenameDraft?.id === id && state.renamingItemId === id) {
+                // 저장 실패 후에도 편집을 열어 둡니다. 다른 항목의 입력이 유일한
+                // 이름 변경 복구 사본을 덮어쓰기 전에 현재 초안을 재시도하거나 취소할 수 있습니다.
                 pendingRenameEditorElement = null;
+                scheduleRenameEditor(pendingRenameDraft);
+            } else {
+                if (resolvePendingRename) {
+                    resolvePendingRename(result);
+                    resolvePendingRename = null;
+                }
+                pendingRenamePromise = null;
+                if (pendingRenameDraft?.id === id) {
+                    pendingRenameDraft = null;
+                    pendingRenameEditorElement = null;
+                }
             }
         }
     })();
@@ -2003,6 +2004,68 @@ const _handleRenameEnd = async (id, type, nameSpan, shouldSave) => {
             pendingRenameCompletionPromise = null;
         }
     }
+};
+
+const scheduleRenameEditor = (draft) => {
+    setTimeout(() => {
+        const { id, type, originalName } = draft;
+        if (pendingRenameDraft !== draft || state.renamingItemId !== id
+            || pendingRenameCompletionPromise || pendingRenameEditorElement) return;
+
+        try {
+            const safeId = escapeCssAttributeValue(id);
+            const row = document.querySelector(`.item-list-entry[data-id="${safeId}"]`);
+            const nameSpan = row?.querySelector('.item-name');
+            if (!nameSpan) {
+                if (draft.newName === originalName) forceResolvePendingRename();
+                return;
+            }
+
+            pendingRenameEditorElement = nameSpan;
+            nameSpan.textContent = draft.newName;
+
+            const onInput = () => {
+                if (pendingRenameDraft !== draft) return;
+                draft.newName = String(nameSpan.textContent ?? '');
+                const newName = getChangedRenameName(draft.newName, originalName);
+
+                if (newName) {
+                    persistEmergencyChangesBackupEntry('itemRename', {
+                        id,
+                        type,
+                        newName,
+                        capturedAt: Date.now()
+                    });
+                } else {
+                    clearRenameEmergencyBackup(id, type);
+                }
+            };
+            const onBlur = () => { void _handleRenameEnd(id, type, nameSpan, true); };
+            const onKeydown = (event) => {
+                if (event.isComposing || event.keyCode === 229) return;
+                if (event.key === 'Enter' || event.key === 'Escape') {
+                    event.preventDefault();
+                    void _handleRenameEnd(id, type, nameSpan, event.key === 'Enter');
+                }
+            };
+            nameSpan.addEventListener('input', onInput);
+            nameSpan.addEventListener('blur', onBlur, { once: true });
+            nameSpan.addEventListener('keydown', onKeydown);
+            pendingRenameCleanup = () => {
+                nameSpan.removeEventListener('input', onInput);
+                nameSpan.removeEventListener('blur', onBlur);
+                nameSpan.removeEventListener('keydown', onKeydown);
+            };
+
+            nameSpan.contentEditable = true;
+            nameSpan.focus();
+            selectAllEditableText(nameSpan);
+        } catch (error) {
+            console.error('Rename editor initialization failed:', error);
+            showToast('이름 변경 입력칸을 열지 못했습니다.', CONSTANTS.TOAST_TYPE.ERROR);
+            if (draft.newName === originalName) forceResolvePendingRename();
+        }
+    }, 0);
 };
 
 export const startRename = async (liElement, type) => {
@@ -2050,77 +2113,7 @@ export const startRename = async (liElement, type) => {
         pendingRenameEditorElement = null;
         pendingRenamePromise = new Promise(resolve => { resolvePendingRename = resolve; });
         setState({ renamingItemId: id });
-
-        setTimeout(() => {
-            // 타이머가 실행되기 전에 다른 작업이 이름 변경을 끝냈거나 새 이름 변경이 시작됐다면
-            // 오래된 콜백이 편집 모드를 되살리거나 새 작업의 상태를 지우지 않도록 중단합니다.
-            if (state.renamingItemId !== id || !pendingRenamePromise) return;
-
-            try {
-                const safeId = escapeCssAttributeValue(id);
-                const newLiElement = document.querySelector(`.item-list-entry[data-id="${safeId}"]`);
-                const nameSpan = newLiElement?.querySelector('.item-name');
-
-                if (!newLiElement || !nameSpan) {
-                    forceResolvePendingRename();
-                    return;
-                }
-
-                pendingRenameEditorElement = nameSpan;
-
-                const onInput = () => {
-                    if (pendingRenameDraft?.id === id) {
-                        const rawName = String(nameSpan.textContent ?? '');
-                        pendingRenameDraft.newName = rawName;
-                        const newName = getChangedRenameName(rawName, originalName);
-
-                        if (newName) {
-                            persistEmergencyChangesBackupEntry('itemRename', {
-                                id,
-                                type,
-                                newName,
-                                capturedAt: Date.now()
-                            });
-                        } else {
-                            // 입력을 지우거나 원래 이름으로 되돌리면 직전의 부분 입력을 정리합니다.
-                            clearRenameEmergencyBackup(id, type);
-                        }
-                    }
-                };
-                const onBlur = () => { void _handleRenameEnd(id, type, nameSpan, true); };
-                const onKeydown = (event) => {
-                    // 조합 확정/취소 키가 이름 전체의 저장/취소로 처리되지 않게 합니다.
-                    if (event.isComposing || event.keyCode === 229) return;
-                    if (event.key === 'Enter') {
-                        event.preventDefault();
-                        void _handleRenameEnd(id, type, nameSpan, true);
-                    } else if (event.key === 'Escape') {
-                        event.preventDefault();
-                        void _handleRenameEnd(id, type, nameSpan, false);
-                    }
-                };
-                // 포커스/선택 API가 실패하더라도 blur/Enter/Escape가 정상 종료 경로를 탈 수 있도록
-                // 이벤트 정리를 먼저 설치합니다.
-                nameSpan.addEventListener('input', onInput);
-                nameSpan.addEventListener('blur', onBlur, { once: true });
-                nameSpan.addEventListener('keydown', onKeydown);
-                pendingRenameCleanup = () => {
-                    nameSpan.removeEventListener('input', onInput);
-                    nameSpan.removeEventListener('blur', onBlur);
-                    nameSpan.removeEventListener('keydown', onKeydown);
-                };
-
-                nameSpan.contentEditable = true;
-                nameSpan.focus();
-                selectAllEditableText(nameSpan);
-            } catch (error) {
-                console.error('Rename editor initialization failed:', error);
-                showToast('이름 변경을 시작하지 못했습니다. 다시 시도해주세요.', CONSTANTS.TOAST_TYPE.ERROR);
-                // 타이머 콜백의 예외는 startRename()의 바깥 try/finally로 전파되지 않습니다.
-                // 여기서 직접 정리하지 않으면 pending Promise와 renamingItemId가 남을 수 있습니다.
-                forceResolvePendingRename();
-            }
-        }, 0);
+        scheduleRenameEditor(pendingRenameDraft);
     } finally {
         isStartingRename = false;
     }
