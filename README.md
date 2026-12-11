@@ -90,11 +90,11 @@ MothNote 로 구글 크롬 새 탭에서 빠르게 바로 노트를 쓸 수 있�
 ---
 
 ## 후원하기
-https://fairy.hada.io/@lunamoth
+* https://fairy.hada.io/@lunamoth
 
 ---
 
 ### 업데이트 내역
-
+ * https://github.com/lunamoth/MothNote/blob/main/CHANGELOG.md
 
 
