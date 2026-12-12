@@ -146,8 +146,12 @@
 
     function isWeatherCacheForLocalToday(data, now) {
         const today = getWeatherLocalDate(now, data?.timezone);
-        const date = data?.daily?.time?.[0] ?? (data?.current?.time || data?.current_weather?.time)?.slice(0, 10);
-        return today !== null && date === today;
+        const currentTime = (data?.current_weather || data?.current)?.time;
+        // 자정을 지난 응답은 일별 예보와 현재 모델 자료의 날짜가 모두 맞아야 합니다.
+        return today !== null
+            && Number.isFinite(parseWeatherWallTime(currentTime))
+            && currentTime.slice(0, 10) === today
+            && (!data.daily || data.daily.time?.[0] === today);
     }
 
     const readFreshWeatherCache = (key, now, payloadValidator) => {
@@ -1319,9 +1323,13 @@
         return risks.sort((a, b) => b.severity - a.severity).slice(0, 3);
     }
 
-    function findBestOutdoorWindow(hourly, startIndex, aqiData, dailyData, hours = 24, windowSize = 3) {
-        if (!hourly?.time?.length || startIndex < 0) return null;
-        const air = getAirQualityMetrics(aqiData, dailyData, hourly.time[startIndex]);
+    function findBestOutdoorWindow(hourly, currentTime, aqiData, dailyData, hours = 24, windowSize = 3) {
+        const startIndex = getHourlyStartIndex(hourly, currentTime);
+        if (startIndex < 0) return null;
+        const referenceTime = parseWeatherWallTime(currentTime);
+        const forecastEnd = referenceTime + hours * 3600000;
+        const windowDuration = windowSize * 3600000;
+        const air = getAirQualityMetrics(aqiData, dailyData, currentTime);
         // 대기질 응답에는 과거 시간도 포함되므로 기상 예보와 시각으로 연결합니다.
         const aqiByTime = new Map();
         const airHourly = aqiData?.hourly;
@@ -1337,6 +1345,10 @@
         let best = null;
         const lastStart = Math.min(startIndex + hours - windowSize, hourly.time.length - windowSize);
         for (let start = startIndex; start <= lastStart; start += 1) {
+            const windowStart = parseWeatherWallTime(hourly.time[start]);
+            // 시간별 배열에 공백이 있으면 인덱스 차이와 실제 경과 시간이 다릅니다.
+            if (!Number.isFinite(windowStart) || windowStart < referenceTime
+                || windowStart + windowDuration > forecastEnd) continue;
             const end = start + windowSize;
             // 핵심 시간별 값이 빠진 구간은 0점 감점으로 100점 추천이 되지 않게 제외합니다.
             const hasRequiredWeather = hasCompleteForecastWindow(hourly, hourly.time[start], [
@@ -2027,7 +2039,7 @@
         const sensitive = getSensitiveGroupAdvice(aqiData, dailyData, current);
         const travel = getTravelAdvice(current, hourly, startIndex);
         const laundry = getLaundryDryingAdvice(current, hourly, startIndex);
-        const bestOutdoor = findBestOutdoorWindow(hourly, startIndex, aqiData, dailyData);
+        const bestOutdoor = findBestOutdoorWindow(hourly, current.time, aqiData, dailyData);
 
         const riskSummary = risks.map((risk, index) => `${index + 1}. ${risk.label}`).join(' · ');
         const riskTone = getToneFromSeverity(risks[0]?.severity ?? 0);

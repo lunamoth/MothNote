@@ -1763,12 +1763,14 @@ const handleListKeyDown = async (e, type) => {
     }
 };
 const handleGlobalKeyDown = async (e) => {
+    // 설정·확인 대화상자가 열려 있으면 그 창의 키보드 동작을 우선합니다.
+    if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector('dialog[open]')) return;
+
     if (window.isImporting) {
         e.preventDefault();
         return;
     }
 
-    if (e.isComposing || e.keyCode === 229) return;
     const isMac = navigator.platform.toUpperCase().indexOf('MAC') >= 0;
     const isCtrlOrCmd = isMac ? e.metaKey : e.ctrlKey;
 
@@ -1788,7 +1790,7 @@ const handleGlobalKeyDown = async (e) => {
     // [기능 추가] 수동 저장을 위한 Ctrl+S (Cmd+S) 단축키
     if (isCtrlOrCmd && e.key.toLowerCase() === 's') {
         e.preventDefault(); // 브라우저의 '페이지 저장' 동작을 막습니다.
-        if (state.activeNoteId && state.isDirty) {
+        if (await finishPendingRename() && state.activeNoteId && state.isDirty) {
             await saveCurrentNoteIfChanged();
         }
         return;

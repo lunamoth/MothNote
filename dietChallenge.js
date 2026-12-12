@@ -28,6 +28,7 @@
             OBESE_1_END: 30, 
             OBESE_2_END: 35 
         }, 
+        BMI_SCALE_MAX: 40,
         LIMITS: { MIN_WEIGHT: 30, MAX_WEIGHT: 300, MIN_FAT: 1, MAX_FAT: 70 },
         // CSS 변수명과 매핑되는 차트 색상값
         COLORS: {
@@ -2155,8 +2156,8 @@
         renderPlateauHelper(s); 
         renderPeriodComparison(); 
         renderDetailedStats(s); 
-        renderExtendedStats(monthlyWeights);
-        renderNewTables(); 
+        renderExtendedStats(monthlyWeights, s.maxStreak ?? 0);
+        renderNewTables(s.maxStreak ?? 0);
         
         renderResistanceTable();
         renderWeekdayProbTable();
@@ -2297,7 +2298,7 @@
             for (let i = 1; i < records.length; i++) {
                 const diff = MathUtil.diff(records[i].weight, records[i-1].weight);
                 const dayDiff = DateUtil.daysBetween(DateUtil.parse(records[i-1].date), DateUtil.parse(records[i].date));
-                if (dayDiff === 1 && diff <= 0) curStreak++;
+                if (dayDiff === 1 && diff < 0) curStreak++;
                 else curStreak = 0;
                 if (curStreak > maxStreak) maxStreak = curStreak;
 
@@ -2335,8 +2336,7 @@
         const recovery = getWeightRecoveryAverages(records);
 
         const totalLost = MathUtil.diff(AppState.settings.startWeight, current);
-        const hMeter = AppState.settings.height / 100;
-		const bmi = Math.round((current / (hMeter * hMeter)) * 100) / 100;
+        const bmi = calculateBmi(current);
 
         const getRateVal = (days) => {
              const now = new Date(); now.setHours(0,0,0,0);
@@ -2461,8 +2461,7 @@
         AppState.getEl('remainingPercentDisplay').innerText = progress.remainingPercent === null
             ? '—' : `${progress.remainingPercent.toFixed(1)}%`;
 
-        const heightM = AppState.settings.height / 100;
-        const bmi = s.bmi !== undefined ? s.bmi : (heightM > 0 ? currentW / (heightM * heightM) : 0);
+        const bmi = s.bmi ?? calculateBmi(currentW);
         
         let bmiLabel = '정상';
         if(bmi < CONFIG.BMI.UNDER) bmiLabel = '저체중';
@@ -2472,8 +2471,8 @@
         else if(bmi < CONFIG.BMI.OBESE_2_END) bmiLabel = '2단계 비만';
         else bmiLabel = '3단계 비만 (고도 비만)';
         
-		AppState.getEl('bmiDisplay').innerText = `BMI: ${bmi.toFixed(2)} (${bmiLabel})`;
-        updateBmiProgressBar(parseFloat(bmi), bmiLabel);
+        AppState.getEl('bmiDisplay').innerText = `BMI: ${formatBmi(bmi)} (${bmiLabel})`;
+        updateBmiProgressBar(bmi, bmiLabel);
 
         const percentLost = ((AppState.settings.startWeight - currentW) / AppState.settings.startWeight * 100);
         AppState.getEl('percentLostDisplay').innerText = `(시작 체중 대비 ${percentLost > 0 ? '-' : '+'}${Math.abs(percentLost).toFixed(1)}%)`;
@@ -2568,8 +2567,7 @@
             AppState.getEl('lbmDisplay').innerText = lbm.toFixed(1) + 'kg';
             AppState.getEl('lbmiDisplay').innerText = `LBMI: ${lbmi.toFixed(1)}`;
             
-            const bmiVal = currentW / (hMeter * hMeter);
-            let metaAge = 25 + (bmiVal - 22) * 2 + (lastRec.fat - 20) * 0.5;
+            let metaAge = 25 + (s.bmi - 22) * 2 + (lastRec.fat - 20) * 0.5;
             if(metaAge < 18) metaAge = 18; 
             AppState.getEl('metabolicAgeDisplay').innerText = `약 ${Math.round(metaAge)}세`;
         } else {
@@ -2874,11 +2872,9 @@
              AppState.getEl('ffmiDisplay').innerText = '-';
         }
 
-        const hMeter = AppState.settings.height / 100;
-        const currentBmi = s.current / (hMeter * hMeter);
         const bpEl = AppState.getEl('bmiPrimeDisplay');
         if(bpEl) {
-            const prime = currentBmi / 23;
+            const prime = s.bmi / CONFIG.BMI.NORMAL_END;
             bpEl.innerText = prime.toFixed(2);
             DomUtil.setTextColor(bpEl, prime <= 1.0 ? 'primary' : 'danger');
         }
@@ -3584,35 +3580,15 @@
         }
 
 		// 56. BMI 클래스 변경 임박 (Proximity)
-        const h = AppState.settings.height / 100;
-        const currentBMI = s.current / (h*h);
-        const thresholds = Object.values(CONFIG.BMI);
-        let closestDist = 999;
-        let targetBMI = 0;
-        
-        thresholds.forEach(t => {
-            const dist = currentBMI - t;
-            // 현재 BMI가 기준선보다 높고(빼야 함), 그 차이가 1.0 미만일 때
-            if (dist > 0 && dist < 1.0 && dist < closestDist) {
-                closestDist = dist;
-                targetBMI = t;
-            }
-        });
-
-        if (closestDist < 999) {
-            const wToLose = (currentBMI - targetBMI) * h * h;
-            
-            let weightStr;
-            // 1kg 미만이면 g 단위로 표시
-            if (wToLose < 1.0) {
-                // 0g으로 표시되는 것을 막기 위해 소수점 이하 올림 처리
-                const grams = Math.ceil(wToLose * 1000); 
-                weightStr = `${grams}g`;
-            } else {
-                weightStr = `${wToLose.toFixed(1)}kg`;
-            }
-
-             htmlLines.push(`<li class="insight-item"><span class="insight-label">🎖️ 승급 심사 임박:</span> "앞으로 <strong>${weightStr}</strong>만 더 빼면 BMI 단계가 내려갑니다! 비만도 등급이 바뀌는 순간입니다."</li>`);
+        const targetBMI = Object.values(CONFIG.BMI).find(threshold =>
+            threshold >= CONFIG.BMI.NORMAL_END && s.bmi >= threshold && s.bmi - threshold < 1);
+        if (targetBMI !== undefined) {
+            const heightMm = Math.round(AppState.settings.height * 10);
+            // 단계 경계와 같은 값은 상위 단계에 속합니다. 0.1kg 단위로 그보다 작은 체중을 구합니다.
+            const targetWeight = (Math.ceil(targetBMI * heightMm ** 2 / 100000) - 1) / 10;
+            const difference = MathUtil.diff(s.current, targetWeight);
+            const weightStr = difference < 1 ? `${Math.round(difference * 1000)}g` : `${difference.toFixed(1)}kg`;
+            htmlLines.push(`<li class="insight-item"><span class="insight-label">🎖️ 다음 BMI 단계</span> 현재 키 설정 기준으로 BMI ${targetBMI} 미만이 표시되는 체중은 ${targetWeight.toFixed(1)}kg이며, 현재 기록과 <strong>${weightStr}</strong> 차이입니다.</li>`);
         }
 		
         // 58. 스키니 진 지수 (Skinny Jeans Index)
@@ -3869,7 +3845,7 @@
         table.innerHTML = rows.join('');
     }
     
-    function renderExtendedStats(monthlyWeights) {
+    function renderExtendedStats(monthlyWeights, maxLossStreak) {
         if(AppState.records.length < 2) {
             const tables = {
                 dailyWinRateTable: 2,
@@ -3915,7 +3891,6 @@
         });
         AppState.getEl('zoneDurationTable').innerHTML = zoneRows.join('');
 
-        let maxLossStreak = 0, currLossStreak = 0;
         let maxGainStreak = 0, currGainStreak = 0;
         const maxRecStreak = getLongestConsecutiveRecordRun(AppState.records);
         let maxGap = 0;
@@ -3924,21 +3899,12 @@
             const diff = AppState.records[i].weight - AppState.records[i-1].weight;
             const dayDiff = DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date));
             
-            if(dayDiff !== 1) {
-                currLossStreak = 0;
-                currGainStreak = 0;
-                if(dayDiff > maxGap) maxGap = dayDiff;
-                continue;
-            }
-
-            if(diff < 0) {
-                currLossStreak++; currGainStreak = 0;
-                if(currLossStreak > maxLossStreak) maxLossStreak = currLossStreak;
-            } else if(diff > 0) {
-                currGainStreak++; currLossStreak = 0;
-                if(currGainStreak > maxGainStreak) maxGainStreak = currGainStreak;
+            if (dayDiff === 1 && diff > 0) {
+                currGainStreak++;
+                maxGainStreak = Math.max(maxGainStreak, currGainStreak);
             } else {
-                currLossStreak = 0; currGainStreak = 0;
+                currGainStreak = 0;
+                maxGap = Math.max(maxGap, dayDiff - 1);
             }
         }
         let streakHtml = `
@@ -4025,12 +3991,31 @@
         `;
     }
 
-    function bmiToPct(value, minScale = 10, maxScale = 35) {
+    function calculateBmi(weight) {
+        // 입력과 저장 데이터는 0.1 단위입니다. 정수 배율을 사용해 64kg/160cm의
+        // BMI 25처럼 정확히 경계에 있는 값이 부동소수점 오차로 내려가지 않게 합니다.
+        const weightTenths = Math.round(weight * 10);
+        const heightMm = Math.round(AppState.settings.height * 10);
+        return weightTenths * 100000 / heightMm ** 2;
+    }
+
+    function formatBmi(bmi) {
+        const nextBoundary = Object.values(CONFIG.BMI).find(threshold => bmi < threshold);
+        let digits = 2;
+        let text = bmi.toFixed(digits);
+        while (nextBoundary !== undefined && Number(text) >= nextBoundary && digits < 8) {
+            digits++;
+            text = bmi.toFixed(digits);
+        }
+        return text;
+    }
+
+    function bmiToPct(value, minScale, maxScale) {
         const pct = ((value - minScale) / (maxScale - minScale)) * 100;
         return MathUtil.clamp(pct, 0, 100);
     }
 
-    function renderBmiStageScale(currentBmi, minScale = 10, maxScale = 35) {
+    function renderBmiStageScale(currentBmi, minScale = 10, maxScale = CONFIG.BMI_SCALE_MAX) {
         const scaleEl = AppState.getEl('bmiStageScale');
         if (!scaleEl) return;
 
@@ -4040,6 +4025,7 @@
             { value: CONFIG.BMI.NORMAL_END, label: '과체중' },
             { value: CONFIG.BMI.PRE_OBESE_END, label: '1단계 비만' },
             { value: CONFIG.BMI.OBESE_1_END, label: '2단계 비만' },
+            { value: CONFIG.BMI.OBESE_2_END, label: '3단계 비만' },
             { value: maxScale, label: '' }
         ];
 
@@ -4066,7 +4052,7 @@
 
     function updateBmiProgressBar(bmi, label) {
         const minScale = 10;
-        const maxScale = 35;
+        const maxScale = CONFIG.BMI_SCALE_MAX;
 
         const visualPercent = bmiToPct(bmi, minScale, maxScale);
         const rightPos = 100 - visualPercent;
@@ -4082,7 +4068,7 @@
         AppState.getEl('bmiProgressText').style.right = `${rightPos}%`;
 
         AppState.getEl('bmiProgressText').innerHTML = `
-            <strong>BMI ${bmi.toFixed(2)}</strong><br>
+            <strong>BMI ${formatBmi(bmi)}</strong><br>
             ${label}
         `;
 
@@ -4099,16 +4085,16 @@
             return { label: '저체중', range: '<18.5', grade: 'danger', description: '감량보다 영양 상태와 체중 회복 필요성을 먼저 평가해야 하는 범위입니다.' };
         }
         if (bmi < CONFIG.BMI.NORMAL_END) {
-            return { label: '정상 범위', range: '18.5~22.9', grade: 'good', description: '한국 성인 기준 정상 BMI 범위입니다. 체중 숫자보다 체성분과 유지 가능성이 더 중요해집니다.' };
+            return { label: '정상 범위', range: '18.5 이상 23 미만', grade: 'good', description: '한국 성인 기준 정상 BMI 범위입니다. 체중 숫자보다 체성분과 유지 가능성이 더 중요해집니다.' };
         }
         if (bmi < CONFIG.BMI.PRE_OBESE_END) {
-            return { label: '비만 전 단계', range: '23.0~24.9', grade: 'caution', description: '한국 성인에서 대사 위험이 증가하기 시작하는 구간으로 해석합니다.' };
+            return { label: '비만 전 단계', range: '23 이상 25 미만', grade: 'caution', description: '한국 성인에서 대사 위험이 증가하기 시작하는 구간으로 해석합니다.' };
         }
         if (bmi < CONFIG.BMI.OBESE_1_END) {
-            return { label: '1단계 비만', range: '25.0~29.9', grade: 'caution', description: '한국 성인 비만 기준에 해당합니다. 허리둘레, 혈압, 혈당, 지질 등 동반 위험 평가가 중요합니다.' };
+            return { label: '1단계 비만', range: '25 이상 30 미만', grade: 'caution', description: '한국 성인 비만 기준에 해당합니다. 허리둘레, 혈압, 혈당, 지질 등 동반 위험 평가가 중요합니다.' };
         }
         if (bmi < CONFIG.BMI.OBESE_2_END) {
-            return { label: '2단계 비만', range: '30.0~34.9', grade: 'danger', description: '비만 관련 동반질환 평가와 전문적인 체중 관리 계획을 고려해야 하는 범위입니다.' };
+            return { label: '2단계 비만', range: '30 이상 35 미만', grade: 'danger', description: '비만 관련 동반질환 평가와 전문적인 체중 관리 계획을 고려해야 하는 범위입니다.' };
         }
         return { label: '3단계 비만', range: '≥35.0', grade: 'danger', description: '비만 관련 합병증 위험 평가와 의료진 상담이 특히 중요한 범위입니다.' };
     }
@@ -4367,8 +4353,7 @@
         const current = last.weight;
         const startWeight = AppState.settings.startWeight;
         const goalWeight = AppState.settings.goal1;
-        const heightM = AppState.settings.height / 100;
-        const bmi = current / (heightM * heightM);
+        const bmi = calculateBmi(current);
         const bmiInfo = getBmiInfo(bmi);
         const totalChangeFromStart = current - startWeight;
         const totalLost = startWeight - current;
@@ -4565,15 +4550,15 @@
             },
             {
                 title: 'BMI와 한국 성인 비만 기준 해석: 현재 숫자의 의학적 위치',
-                lead: `현재 BMI는 ${formatNumber(ctx.bmi, 2)}이며 한국 성인 기준 ${ctx.bmiInfo.label} 범위입니다.`,
+                lead: `현재 BMI는 ${formatBmi(ctx.bmi)}이며 한국 성인 기준 ${ctx.bmiInfo.label} 범위입니다.`,
                 metrics: [
-                    { label: 'BMI', value: formatNumber(ctx.bmi, 2) },
+                    { label: 'BMI', value: formatBmi(ctx.bmi) },
                     { label: '분류', value: ctx.bmiInfo.label },
                     { label: '기준 구간', value: ctx.bmiInfo.range },
                     { label: 'BMI Prime', value: formatNumber(ctx.bmi / 23, 2) }
                 ],
                 paragraphs: [
-                    `BMI는 체중을 키의 제곱으로 나눈 값입니다. 현재 ${formatNumber(ctx.bmi, 2)}라는 값은 한국 성인 기준으로 ${ctx.bmiInfo.label}에 해당합니다. 한국 기준은 서구권의 BMI 25 과체중, 30 비만 기준과 다르게, 대사 위험 증가가 더 낮은 BMI에서 관찰되는 아시아인 특성을 반영합니다.`,
+                    `BMI는 체중을 키의 제곱으로 나눈 값입니다. 현재 ${formatBmi(ctx.bmi)}라는 값은 한국 성인 기준으로 ${ctx.bmiInfo.label}에 해당합니다. 한국 기준은 서구권의 BMI 25 과체중, 30 비만 기준과 다르게, 대사 위험 증가가 더 낮은 BMI에서 관찰되는 아시아인 특성을 반영합니다.`,
                     `${ctx.bmiInfo.description} 이 해석은 체중의 “좋고 나쁨”을 평가하는 도덕적 판단이 아니라, 대사 위험을 놓치지 않기 위한 선별 도구입니다.`,
                     `다만 BMI는 지방량과 근육량을 구분하지 못합니다. 근력운동을 많이 하는 사람은 BMI가 높아도 체지방률이 낮을 수 있고, 반대로 BMI가 정상이어도 복부 지방이 많으면 대사 위험이 커질 수 있습니다. 따라서 체지방률, 허리둘레, 혈압, 공복혈당, HbA1c, 지질검사 같은 정보를 함께 볼 때 해석력이 좋아집니다.`,
                     `현재 앱에 허리둘레 입력칸은 없지만, 리포트는 허리둘레 측정의 중요성을 계속 안내합니다. 한국 성인에서는 남성 90cm 이상, 여성 85cm 이상을 복부비만 기준으로 사용합니다. 복부비만은 같은 BMI라도 심혈관·대사 위험을 더 잘 설명할 수 있습니다.`,
@@ -4781,7 +4766,7 @@
             },
             {
                 title: '심혈관·대사 위험 보조 해석: 체중계 밖의 지표가 필요합니다',
-                lead: `현재 BMI는 ${formatNumber(ctx.bmi, 2)}이고 ${ctx.bmiInfo.label} 범위입니다. 다만 BMI만으로 대사 위험을 충분히 판단할 수 없습니다.`,
+                lead: `현재 BMI는 ${formatBmi(ctx.bmi)}이고 ${ctx.bmiInfo.label} 범위입니다. 다만 BMI만으로 대사 위험을 충분히 판단할 수 없습니다.`,
                 metrics: [
                     { label: 'BMI 분류', value: ctx.bmiInfo.label },
                     { label: '허리둘레', value: '앱 입력 없음' },
@@ -4962,7 +4947,7 @@
         }
         const ctx = report.ctx;
         const summaryItems = [
-            { label: '현재 BMI', value: `${formatNumber(ctx.bmi, 2)} (${ctx.bmiInfo.label})`, note: '한국 성인 기준' },
+            { label: '현재 BMI', value: `${formatBmi(ctx.bmi)} (${ctx.bmiInfo.label})`, note: '한국 성인 기준' },
             { label: '최근 대표 속도', value: ctx.activeRate ? rateToText(ctx.activeRate.weeklyKg) : '데이터 부족', note: `참고 범위 ${formatKg(ctx.safeWeeklyLow, 2)}~${formatKg(ctx.safeWeeklyHigh, 2)}/주` },
             { label: '기록 성실도', value: formatPercent(ctx.quality.recentAdherence, 1), note: '최근 30일 기준' },
             { label: '체성분 신호', value: ctx.bodyComp.status || '보류', note: ctx.bodyComp.hasData ? `체지방률 ${ctx.bodyComp.fatRecordCount}개` : '체지방률 추가 필요' }
@@ -5393,11 +5378,10 @@
         const lastRec = AppState.records[AppState.records.length - 1];
         if(!lastRec) return;
 
-        const hMeter = AppState.settings.height / 100;
-        const bmi = Math.round((lastRec.weight / (hMeter * hMeter)) * 100) / 100;
+        const bmi = calculateBmi(lastRec.weight);
         const fat = lastRec.fat;
 
-		const createGauge = (id, val, max, ranges, chartKey) => {
+		const createGauge = (id, val, ranges, chartKey) => {
 			const ctx = document.getElementById(id).getContext('2d');
 			const config = {
 				type: 'doughnut',
@@ -5453,10 +5437,8 @@
 						ctx.textAlign = 'center';
 						ctx.textBaseline = 'middle';
 
-						let displayVal = val;
-						if (!Number.isInteger(val)) {
-							displayVal = val.toFixed(2);
-						}
+                        const displayVal = chartKey === 'gaugeBmi'
+                            ? formatBmi(val) : (Number.isInteger(val) ? val : val.toFixed(2));
 						ctx.fillText(displayVal, centerX, centerY - (outerRadius * 0.2));
 
 					}
@@ -5471,13 +5453,14 @@
             { size: CONFIG.BMI.PRE_OBESE_END - CONFIG.BMI.NORMAL_END, color: '#fff59d' }, // 비만 전
             { size: CONFIG.BMI.OBESE_1_END - CONFIG.BMI.PRE_OBESE_END, color: '#ffcc80' }, // 1단계
             { size: CONFIG.BMI.OBESE_2_END - CONFIG.BMI.OBESE_1_END, color: '#ef9a9a' }, // 2단계
+            { size: CONFIG.BMI_SCALE_MAX - CONFIG.BMI.OBESE_2_END, color: '#ef5350' }, // 3단계
         ];
         
-        createGauge('gaugeBmiChart', bmi, 45, bmiRanges, 'gaugeBmi');
+        createGauge('gaugeBmiChart', bmi, bmiRanges, 'gaugeBmi');
 
         // 입력하지 않은 체지방률을 0%로 표시하지 않습니다.
         if (Number.isFinite(fat)) {
-            createGauge('gaugeFatChart', fat, 50, [
+            createGauge('gaugeFatChart', fat, [
                 { size: 15, color: '#a5d6a7' },
                 { size: 10, color: '#fff59d' },
                 { size: 10, color: '#ffcc80' },
@@ -6797,7 +6780,7 @@
         if(tbody) tbody.innerHTML = html;
     }
 
-    function renderNewTables() {
+    function renderNewTables(maxStreak) {
         if(AppState.records.length < 2) {
             const tables = {
                 zoneReportTableBody: 3,
@@ -6875,36 +6858,22 @@
         });
         AppState.getEl('gradesTableBody').innerHTML = gRows.length ? gRows.join('') : '<tr><td colspan="4">데이터 부족</td></tr>';
         
-        renderTop5Table();
+        renderTop5Table(maxStreak);
         renderMonthlyRateTable();
     }
     
-    function renderTop5Table() {
+    function renderTop5Table(maxStreak) {
         const drops = [], gains = [];
-        let maxStreak = 0, curStreak = 0;
         
         for(let i=1; i<AppState.records.length; i++) {
-             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) {
-                 maxStreak = Math.max(maxStreak, curStreak);
-                 curStreak = 0;
-                 continue;
-             }
-             const diff = AppState.records[i].weight - AppState.records[i-1].weight;
+             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
+             const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
              if(diff < 0) {
                  drops.push({ date: AppState.records[i].date, val: diff });
-                 if (isNextCalendarDay(AppState.records[i-1], AppState.records[i])) {
-                     curStreak++;
-                 } else {
-                     if(curStreak > maxStreak) maxStreak = curStreak;
-                     curStreak = 0;
-                 }
-             } else {
+             } else if (diff > 0) {
                  gains.push({ date: AppState.records[i].date, val: diff });
-                 if(curStreak > maxStreak) maxStreak = curStreak;
-                 curStreak = 0;
              }
         }
-        if(curStreak > maxStreak) maxStreak = curStreak;
         
         drops.sort((a,b) => a.val - b.val);
         gains.sort((a,b) => b.val - a.val); 
@@ -7275,18 +7244,10 @@
             
             flags.plateauBreak = hasConsecutivePlateauBreak(AppState.records, 7);
 
-            const h = AppState.settings.height / 100;
-            const bmiStart = AppState.settings.startWeight / (h*h);
-            const bmiCurr = s.current / (h*h);
-            const getCat = (b) => {
-                if(b < CONFIG.BMI.UNDER) return 'Under';
-                if(b < CONFIG.BMI.NORMAL_END) return 'Normal';
-                if(b < CONFIG.BMI.PRE_OBESE_END) return 'PreObese';
-                if(b < CONFIG.BMI.OBESE_1_END) return 'Obese1';
-                if(b < CONFIG.BMI.OBESE_2_END) return 'Obese2';
-                return 'Obese3';
-            };
-            if(getCat(bmiStart) !== getCat(bmiCurr)) flags.bmiBreak = true;
+            const bmiStart = calculateBmi(AppState.settings.startWeight);
+            flags.bmiBreak = s.bmi >= CONFIG.BMI.UNDER
+                && Object.values(CONFIG.BMI).some(threshold =>
+                    threshold >= CONFIG.BMI.NORMAL_END && bmiStart >= threshold && s.bmi < threshold);
 
             if(s.current <= AppState.settings.goal1) {
                 const recent = AppState.records.slice(-10);

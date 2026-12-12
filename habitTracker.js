@@ -171,6 +171,7 @@ document.addEventListener('DOMContentLoaded', () => {
         
             setupDefaultHabits(saveOptions = {}) {
             const now = Date.now();
+            const createdDate = this.getDateString(new Date(now));
             const defaultHabits = [
                 { id: now + 0, name: '⚖️ 매일 아침 체중 측정', type: 'check', goal: 1, frequency: { type: 'daily', days: [0,1,2,3,4,5,6] }, isArchived: false, order: 0, logs: {}, createdAt: now + 0 },
                 { id: now + 1, name: '🥗 샐러드 먹기', type: 'check', goal: 1, frequency: { type: 'daily', days: [0,1,2,3,4,5,6] }, isArchived: false, order: 1, logs: {}, createdAt: now + 1 },
@@ -182,7 +183,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 { id: now + 7, name: '🏋️ 운동', type: 'check', goal: 1, frequency: { type: 'daily', days: [0,1,2,3,4,5,6] }, isArchived: false, order: 7, logs: {}, createdAt: now + 7 }
             ];
             const previousHabits = this.state.habits;
-            this.state.habits = defaultHabits;
+            this.state.habits = defaultHabits.map(habit => ({ ...habit, createdDate }));
             if (this.saveData(saveOptions)) return true;
 
             // 저장에 실패한 샘플을 화면에 남기면 사용자는 영구 저장된 것으로 오인하고
@@ -487,7 +488,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 return { type, days: days.length ? days : defaultDays };
             };
             const getValidLocalDateTimestamp = (dateStr) => {
-                if (!safeDatePattern.test(dateStr)) return null;
+                if (typeof dateStr !== 'string' || !safeDatePattern.test(dateStr)) return null;
                 const [year, month, day] = dateStr.split('-').map(Number);
                 const localDate = new Date(year, month - 1, day);
                 if (localDate.getFullYear() !== year || localDate.getMonth() !== month - 1 || localDate.getDate() !== day) {
@@ -550,6 +551,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     if (hasOwn(habit, 'createdAt') && !hasValidCreatedAt) {
                         reportStructuralCorruption();
                     }
+                    const recordedCreationDate = getValidLocalDateTimestamp(habit.createdDate);
+                    if (hasOwn(habit, 'createdDate') && recordedCreationDate === null) {
+                        reportStructuralCorruption();
+                    }
                     const rawOrder = habit.order;
                     const hasValidOrder = (typeof rawOrder === 'number'
                             || (typeof rawOrder === 'string' && rawOrder.trim() !== ''))
@@ -571,10 +576,17 @@ document.addEventListener('DOMContentLoaded', () => {
                         // 조용한 의미 반전을 막고, 해석 불가능한 원본은 보호합니다.
                         reportStructuralCorruption();
                     }
-                    const earliestLogTimestamp = Object.keys(normalizedLogs)
-                        .sort()
-                        .map(getValidLocalDateTimestamp)
-                        .find(timestamp => timestamp !== null);
+                    const earliestLogDate = Object.keys(normalizedLogs).reduce((earliest, date) =>
+                        earliest === null || date < earliest ? date : earliest, null);
+                    const createdAt = hasValidCreatedAt
+                        ? rawCreatedAt
+                        : (recordedCreationDate ?? getValidLocalDateTimestamp(earliestLogDate) ?? now + index);
+                    const localCreationDate = this.getDateString(new Date(createdAt));
+                    // 구버전은 생성 시각만 저장했습니다. 시간대가 바뀌어 이미 기록한
+                    // 날짜가 생성일보다 앞서면 가장 이른 유효 기록까지 집계에 포함합니다.
+                    const createdDate = recordedCreationDate !== null
+                        ? habit.createdDate
+                        : (earliestLogDate !== null && earliestLogDate < localCreationDate ? earliestLogDate : localCreationDate);
                     return {
                         id: makeId(habit.id, index),
                         // 입력 단계에 없는 길이 제한을 로드 단계에서만 적용하면
@@ -586,7 +598,8 @@ document.addEventListener('DOMContentLoaded', () => {
                         isArchived: isArchived ?? false,
                         order: hasValidOrder ? Number(rawOrder) : index,
                         logs: normalizedLogs,
-                        createdAt: hasValidCreatedAt ? rawCreatedAt : (earliestLogTimestamp ?? now + index)
+                        createdAt,
+                        ...(getValidLocalDateTimestamp(createdDate) !== null ? { createdDate } : {})
                     };
                 })
                 .filter(Boolean)
@@ -836,6 +849,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 isArchived: hasOwn(habit, 'isArchived') ? habit.isArchived : false,
                                 order: hasOwn(habit, 'order') ? habit.order : index,
                                 ...(createdAt === undefined ? {} : { createdAt }),
+                                ...(hasOwn(habit, 'createdDate') ? { createdDate: habit.createdDate } : {}),
                                 logs: Object.entries(habit.logs || {}).reduce((acc, [date, value]) => {
                                     const numericValue = readLegacyLogNumber(value);
                                     const wasCompleted = habit.type === 'count' ? numericValue >= goal : numericValue > 0;
@@ -1871,10 +1885,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 if (index > -1) this.state.habits[index] = { ...this.state.habits[index], ...habitData };
             } else {
                 const createdAt = Date.now();
+                const createdDate = this.getDateString(new Date(createdAt));
                 const usedHabitIds = new Set(this.state.habits.map(habit => String(habit.id)));
                 const habitId = allocateUniqueHabitId(createdAt, usedHabitIds, createdAt);
                 const maxOrder = this.state.habits.reduce((max, h) => Math.max(max, h.order || 0), 0);
-                this.state.habits.push({ ...habitData, id: habitId, logs: {}, isArchived: false, order: maxOrder + 1, createdAt });
+                this.state.habits.push({ ...habitData, id: habitId, logs: {}, isArchived: false, order: maxOrder + 1, createdAt, createdDate });
                 shouldCheckHabitAchievements = true;
             }
 
@@ -2127,6 +2142,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return this.parseDateString(this.getDateString(normalized));
         },
         getHabitCreatedLocalDate(habit) {
+            if (habit?.createdDate) return this.parseDateString(habit.createdDate);
             const createdAt = Number(habit?.createdAt);
             if (!Number.isFinite(createdAt)) return null;
             return this.normalizeLocalDate(new Date(createdAt));

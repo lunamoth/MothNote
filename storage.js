@@ -2955,6 +2955,8 @@ const normalizeHabitTrackerImportValue = value => {
             && (hasInvalidStoredHabitNumber(habit.createdAt)
                 || Number(habit.createdAt) <= 0
                 || Number.isNaN(new Date(Number(habit.createdAt)).getTime())))
+        || (Object.prototype.hasOwnProperty.call(habit, 'createdDate')
+            && (typeof habit.createdDate !== 'string' || !isValidHabitLogDate(habit.createdDate)))
         || (Object.prototype.hasOwnProperty.call(habit, 'order')
             && hasInvalidStoredHabitNumber(habit.order))
         // 습관명 객체/배열/null은 트래커 로더에서 문자열 "[object Object]" 또는
