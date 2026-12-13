@@ -143,8 +143,8 @@ export const changeActiveFolder = async (newFolderId, options = {}) => {
         return false; // 이름 변경 실패 시 작업 중단
     }
 
-    let { item: folder } = findFolder(newFolderId);
-    if (!folder) {
+    let { item: folder, isInTrash } = findFolder(newFolderId);
+    if (!folder || isInTrash) {
         // [MAJOR BUG FIX] 오래된 DOM 이벤트, 손상된 세션, 가져오기 직후 상태 불일치 등으로
         // 존재하지 않는 폴더 ID가 들어오면 잘못된 activeFolderId를 저장하지 않고 안전한 기본 보기로 복귀합니다.
         if (!options.force) {
@@ -171,8 +171,8 @@ export const changeActiveFolder = async (newFolderId, options = {}) => {
 
     // 저장을 기다리는 동안 대상 폴더가 삭제·복원·가져오기 등으로 교체될 수 있습니다.
     // 이전 객체 참조를 사용하면 사라진 폴더 ID를 다시 활성 상태와 세션에 기록할 수 있으므로 재조회합니다.
-    ({ item: folder } = findFolder(newFolderId));
-    if (!folder) {
+    ({ item: folder, isInTrash } = findFolder(newFolderId));
+    if (!folder || isInTrash) {
         return fallbackToAllNotesForMissingFolder(newFolderId);
     }
     
@@ -370,6 +370,8 @@ export const handleClearSearch = async () => {
 };
 
 export const handleSortChange = async (e) => {
+    // 저장 중 목록이 다시 그려지면 select가 이전 값으로 돌아갈 수 있습니다.
+    const requestedOrder = e.target.value;
     const renameSuccess = await finishPendingRename();
     if (!renameSuccess) {
         e.target.value = state.noteSortOrder;
@@ -382,6 +384,6 @@ export const handleSortChange = async (e) => {
         return;
     }
     
-    setState({ noteSortOrder: e.target.value });
+    setState({ noteSortOrder: requestedOrder });
     saveSession();
 };

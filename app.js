@@ -1626,7 +1626,7 @@ const setupNoteToFolderDrop = () => {
             const activeFolderIdAtDrop = state.activeFolderId;
             const activeNoteIdAtDrop = state.activeNoteId;
 
-            const moveResult = await performTransactionalUpdate((latestData) => {
+            await performTransactionalUpdate((latestData) => {
                 const { folders } = latestData;
                 let sourceFolder = null;
                 let sourceNoteIndex = -1;
@@ -1667,7 +1667,6 @@ const setupNoteToFolderDrop = () => {
                 return {
                     newData: latestData,
                     successMessage: CONSTANTS.MESSAGES.SUCCESS.NOTE_MOVED_SUCCESS(noteToMove.title, targetFolder.name),
-                    payload: { followedMovedActiveNote: shouldFollowMovedActiveNote },
                     postUpdateState: shouldFollowMovedActiveNote
                         ? {
                             activeFolderId: targetFolder.id,
@@ -1679,11 +1678,6 @@ const setupNoteToFolderDrop = () => {
                         : {}
                 };
             });
-
-            if (moveResult?.success && moveResult.payload?.followedMovedActiveNote) {
-                if (searchInput) searchInput.value = '';
-                saveSession();
-            }
         }
     });
 };
@@ -1948,7 +1942,10 @@ const setupEventListeners = () => {
     if (addFolderBtn) addFolderBtn.addEventListener('click', handleAddFolder);
     if (addNoteBtn) addNoteBtn.addEventListener('click', handleAddNote);
     if (emptyTrashBtn) emptyTrashBtn.addEventListener('click', handleEmptyTrash);
+    // 지연 검색을 기다리지 않고 편집기로 돌아오면 첫 입력 전에도 대상을 유지합니다.
+    const resumeEditing = () => cancelPendingSearchRequest();
     if (noteTitleInput) {
+        noteTitleInput.addEventListener('focus', resumeEditing);
         noteTitleInput.addEventListener('input', handleUserInput);
         // [BUG FIX] blur 이벤트 핸들러를 async로 만들고 saveCurrentNoteIfChanged를 await 합니다.
         noteTitleInput.addEventListener('blur', async () => await saveCurrentNoteIfChanged());
@@ -1962,6 +1959,7 @@ const setupEventListeners = () => {
         });
     }
     if (noteContentTextarea) {
+        noteContentTextarea.addEventListener('focus', resumeEditing);
         noteContentTextarea.addEventListener('input', handleUserInput);
         // [BUG FIX] blur 이벤트 핸들러를 async로 만들고 saveCurrentNoteIfChanged를 await 합니다.
         noteContentTextarea.addEventListener('blur', async () => await saveCurrentNoteIfChanged());

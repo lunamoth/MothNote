@@ -6,7 +6,7 @@
 // cross-tab 동기화, 문서 컨텍스트 간 병합, localStorage lease lock, storage event 기반 조정 로직을 추가하지 않습니다.
 
 // [버그 수정] 순환 참조 해결을 위해 generateUniqueId를 state.js에서 가져오도록 수정합니다.
-import { state, setState, findFolder, findNote, CONSTANTS, buildNoteMap, generateUniqueId } from './state.js';
+import { state, setState, findFolder, findNote, CONSTANTS, generateUniqueId } from './state.js';
 // [버그 수정] storage.js에 추가된 Promise 래퍼와 저장 데이터 무결성 검사 함수를 가져옵니다.
 import { storageGet, storageSet, verifyAndSanitizeLoadedData, saveSession } from './storage.js';
 import { withAppStateWriteLock } from './storageLock.js';
@@ -511,6 +511,10 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
 
     // 삭제·이동 등 편집 대상을 바꿀 수 있는 작업은 잠금 대기 중에도 입력을 막습니다.
     // 같은 노트 저장은 입력을 받으며 새 버퍼까지 이어서 커밋합니다.
+    const viewAtStart = {
+        activeFolderId: state.activeFolderId, activeNoteId: state.activeNoteId,
+        dateFilter: state.dateFilter, searchTerm: state.searchTerm
+    };
     pendingTransactionalUpdateCount += 1;
     if (!allowEditorInput) pendingEditorBlockingUpdateCount += 1;
     syncTransactionActivity();
@@ -609,7 +613,29 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                 };
                 pruneLastActiveNoteMapForData(stateDataForSessionMap);
 
+                // 삭제·이동이 저장되는 동안 선택한 화면을 과거의 대체 선택으로 덮지 않습니다.
+                // 삭제된 폴더는 휴지통에도 같은 ID로 남으므로 실제 활성 폴더 목록에서 확인합니다.
+                const viewChanged = Object.keys(viewAtStart).some(key => state[key] !== viewAtStart[key]);
+                const nextView = { ...postUpdateState };
+                if (viewChanged) {
+                    for (const key of Object.keys(viewAtStart)) delete nextView[key];
+                    delete nextView.preSearchActiveNoteId;
+                }
+                const folderId = nextView.activeFolderId ?? state.activeFolderId;
+                if (folderId && !Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(folder => folder.id === folderId)
+                    && !newData.folders.some(folder => folder.id === folderId)) {
+                    nextView.activeFolderId = CONSTANTS.VIRTUAL_FOLDERS.ALL.id;
+                    nextView.activeNoteId = stateDataForSessionMap.lastActiveNotePerFolder[nextView.activeFolderId]
+                        ?? sortNotes(newData.folders.flatMap(folder => folder.notes), state.noteSortOrder)[0]?.id ?? null;
+                }
+                if (nextView.activeFolderId && nextView.activeFolderId !== state.activeFolderId) {
+                    Object.assign(nextView, { searchTerm: '', preSearchActiveNoteId: null, dateFilter: null });
+                    if (searchInput && searchInput.value === state.searchTerm) searchInput.value = '';
+                }
+                // setState가 폴더 인덱스를 갱신한 다음 한 번에 새 목록과 선택을 알립니다.
+                clearSortedNotesCache();
                 setState({
+                    ...nextView,
                     folders: newData.folders,
                     trash: newData.trash,
                     favorites: new Set(newData.favorites || []),
@@ -617,9 +643,7 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                     lastActiveNotePerFolder: stateDataForSessionMap.lastActiveNotePerFolder || {},
                     totalNoteCount: newData.folders.reduce((sum, folder) => sum + (Array.isArray(folder.notes) ? folder.notes.length : 0), 0)
                 });
-                buildNoteMap();
                 updateNoteCreationDates();
-                clearSortedNotesCache();
                 // 저장은 이미 영구 반영됐으므로, 부가 캘린더 갱신 실패가 트랜잭션
                 // 전체의 실패로 보고되어 사용자가 토글 작업을 재시도하지 않게 합니다.
                 if (calendarRenderer) {
@@ -634,8 +658,6 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                         console.error('Calendar refresh failed after a successful data commit.', error);
                     }
                 }
-
-                if (postUpdateState) setState(postUpdateState);
 
                 // [MAJOR BUG FIX] 삭제/복원/이동 트랜잭션은 activeFolderId/activeNoteId 또는
                 // lastActiveNotePerFolder를 바꿀 수 있습니다. 영구 appState만 갱신하고 localStorage 세션을
@@ -1819,6 +1841,8 @@ export async function handleUserInput() {
 
     const { item: activeNote } = findNote(state.activeNoteId);
     if (!activeNote) return;
+    // 지연 검색이나 검색 전 저장이 끝나기 전에 재개한 입력이 다른 노트로 넘어가지 않게 합니다.
+    if (searchInput && searchInput.value !== state.searchTerm) cancelPendingSearchRequest();
 
     const currentTitle = preserveUnchangedEditorTitle(activeNote.title, noteTitleInput.value);
     const currentContent = preserveUnchangedEditorContent(activeNote.content, noteContentTextarea.value);

@@ -236,28 +236,24 @@ const normalizeFolderName = (value, fallback = '새 폴더') => {
     return normalized || fallback;
 };
 
-const getUniqueFolderName = (name, usedNameKeys) => {
-    const baseName = normalizeFolderName(name);
-    const baseKey = baseName.toLowerCase();
-    if (!usedNameKeys.has(baseKey)) {
-        usedNameKeys.add(baseKey);
-        return baseName;
-    }
-
-    // 기존 9,999회 고정 제한 후 Date.now()를 붙이면 동일 밀리초에
-    // 여러 폴더가 복원될 때 다시 같은 이름이 만들어져 고유성 제약이 깨집니다.
-    // 이미 사용된 이름이 N개라면 서로 다른 후보 N+1개 중 하나는 반드시 비어 있습니다.
-    const searchLimit = usedNameKeys.size + 2;
-    for (let counter = 2; counter <= searchLimit; counter += 1) {
-        const candidate = `${baseName} (${counter})`;
-        const candidateKey = candidate.toLowerCase();
-        if (!usedNameKeys.has(candidateKey)) {
-            usedNameKeys.add(candidateKey);
-            return candidate;
+// 한 번의 로드·가져오기 안에서만 이름을 예약합니다. 이미 검사한 번호는
+// 계속 사용 중이므로 같은 기본 이름이 반복돼도 2부터 다시 찾을 필요가 없습니다.
+const createFolderNameAllocator = (usedNameKeys = new Set()) => {
+    const nextSuffix = new Map();
+    return (name) => {
+        const baseName = normalizeFolderName(name);
+        const baseKey = baseName.toLowerCase();
+        if (!usedNameKeys.has(baseKey)) {
+            usedNameKeys.add(baseKey);
+            return baseName;
         }
-    }
 
-    throw new Error('중복되지 않는 폴더 이름을 생성할 수 없습니다.');
+        let counter = nextSuffix.get(baseKey) ?? 2;
+        while (usedNameKeys.has(`${baseKey} (${counter})`)) counter += 1;
+        nextSuffix.set(baseKey, counter + 1);
+        usedNameKeys.add(`${baseKey} (${counter})`);
+        return `${baseName} (${counter})`;
+    };
 };
 
 const isValidItemIdForType = (id, prefix) => (
@@ -659,9 +655,9 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         .map(folder => normalizeFolder(folder, false))
         .filter(Boolean);
 
-    const usedActiveFolderNameKeys = new Set();
+    const getUniqueFolderName = createFolderNameAllocator();
     data.folders.forEach(folder => {
-        const uniqueName = getUniqueFolderName(folder.name, usedActiveFolderNameKeys);
+        const uniqueName = getUniqueFolderName(folder.name);
         if (folder.name !== uniqueName) {
             console.warn(`[Data Sanitization] Duplicate folder name fixed on load: ${folder.name} -> ${uniqueName}`);
             folder.name = uniqueName;
@@ -2103,10 +2099,10 @@ const sanitizeContentData = (data, recoveryDrafts = {}) => {
         return folder;
     };
 
-    const usedActiveFolderNameKeys = new Set();
+    const getUniqueFolderName = createFolderNameAllocator();
     const sanitizedFolders = data.folders.map(folder => {
         const sanitizedFolder = sanitizeFolder(folder, false);
-        sanitizedFolder.name = getUniqueFolderName(sanitizedFolder.name, usedActiveFolderNameKeys);
+        sanitizedFolder.name = getUniqueFolderName(sanitizedFolder.name);
         return sanitizedFolder;
     });
 
@@ -4024,16 +4020,18 @@ export const setupImportHandler = () => {
                             usedIds.add(item.id);
                             if (Array.isArray(item.notes)) for (const note of item.notes) usedIds.add(note.id);
                         }
-                        const folderKeys = new Set(latestData.folders.map(folder => String(folder.name).trim().toLowerCase()));
+                        const getUniqueFolderName = createFolderNameAllocator(new Set(
+                            latestData.folders.map(folder => String(folder.name).trim().toLowerCase())
+                        ));
                         // Notesnook를 항상 새 폴더로 만들고 재가져오기 시 기존 데이터를 덮지 않습니다.
-                        const rootName = getUniqueFolderName('Notesnook', folderKeys);
+                        const rootName = getUniqueFolderName('Notesnook');
                         const destinationFolders = new Map();
                         const ensureFolder = (path) => {
                             // MothNote의 폴더는 단일 계층이므로 ZIP 경로를 구분한 이름으로 보존합니다.
                             const parts = path.replace(/\\/g, '/').split('/').slice(0, -1).filter(Boolean);
                             const folderKey = parts.join('/');
                             if (destinationFolders.has(folderKey)) return destinationFolders.get(folderKey);
-                            const name = parts.length ? getUniqueFolderName(`${rootName} / ${folderKey}`, folderKeys) : rootName;
+                            const name = parts.length ? getUniqueFolderName(`${rootName} / ${folderKey}`) : rootName;
                             const id = generateUniqueId(CONSTANTS.ID_PREFIX.FOLDER, usedIds);
                             usedIds.add(id);
                             const newFolder = { id, name, notes: [], createdAt: now, updatedAt: now };

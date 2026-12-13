@@ -676,6 +676,7 @@
         },
         state: {
             editingDate: null,
+            defaultRecordDate: null,
             formEditSource: null,
             inlineEditDraft: null,
             statsCache: null,
@@ -1134,6 +1135,24 @@
         return { records, settings, recordsLoadFailed, settingsLoadFailed };
     };
 
+    // 빈 폼의 기본 날짜만 오늘로 갱신합니다. 날짜를 직접 골랐거나 이미
+    // 입력한 값이 있는 경우, 편집·과거 일괄 입력 중에는 원래 날짜를 유지합니다.
+    function refreshDefaultRecordDate() {
+        const { state } = AppState;
+        if (!state.defaultRecordDate || state.editingDate) return;
+        const date = AppState.getEl('dateInput');
+        if (!date || date.value !== state.defaultRecordDate) return;
+        if (['weightInput', 'fatInput'].some(id => {
+            const input = AppState.getEl(id);
+            return input && (input.value !== '' || input.validity.badInput);
+        })) return;
+        const today = DateUtil.format(new Date());
+        if (today !== state.defaultRecordDate) {
+            date.value = today;
+            state.defaultRecordDate = today;
+        }
+    }
+
     // --- 2. 초기화 ---
     function init() {
         const ids = [
@@ -1250,7 +1269,20 @@
         // -------------------------------------
 
         const dateInput = AppState.getEl('dateInput');
-        if (dateInput) dateInput.value = DateUtil.format(new Date());
+        if (dateInput) {
+            AppState.state.defaultRecordDate = DateUtil.format(new Date());
+            dateInput.value = AppState.state.defaultRecordDate;
+            const keepSelectedDate = () => { AppState.state.defaultRecordDate = null; };
+            dateInput.addEventListener('input', keepSelectedDate);
+            dateInput.addEventListener('change', keepSelectedDate);
+            for (const id of ['weightInput', 'fatInput']) {
+                const field = AppState.getEl(id);
+                field?.addEventListener('focus', refreshDefaultRecordDate);
+                field?.addEventListener('beforeinput', refreshDefaultRecordDate);
+            }
+            window.addEventListener('focus', refreshDefaultRecordDate);
+            window.addEventListener('pageshow', refreshDefaultRecordDate);
+        }
         
         const persistedDietState = loadPersistedDietState(localStorage, AppState.settings);
         AppState.records = persistedDietState.records;
@@ -1425,8 +1457,11 @@
     document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'hidden') {
             flushPendingStorageWrites();
-        } else if (AppState.state.statsCacheDate && AppState.state.statsCacheDate !== DateUtil.format(new Date())) {
-            updateUI();
+        } else {
+            refreshDefaultRecordDate();
+            if (AppState.state.statsCacheDate && AppState.state.statsCacheDate !== DateUtil.format(new Date())) {
+                updateUI();
+            }
         }
     });
 
@@ -1607,11 +1642,10 @@
     }
 
     function resetForm(lastDateStr = null) {
-        if (lastDateStr) {
-            AppState.getEl('dateInput').value = DateUtil.addDays(lastDateStr, 1);
-        } else {
-            AppState.getEl('dateInput').value = DateUtil.format(new Date());
-        }
+        const today = DateUtil.format(new Date());
+        const next = lastDateStr ? DateUtil.addDays(lastDateStr, 1) : today;
+        AppState.getEl('dateInput').value = next;
+        AppState.state.defaultRecordDate = next === today ? today : null;
         AppState.getEl('weightInput').value = '';
         AppState.getEl('fatInput').value = '';
         clearFormEditMode();
@@ -1632,6 +1666,7 @@
     function editRecord(date) {
         const record = AppState.records.find(r => r.date === date);
         if (record) {
+            AppState.state.defaultRecordDate = null;
             AppState.getEl('dateInput').value = record.date;
             AppState.getEl('weightInput').value = record.weight;
             if (record.fat) AppState.getEl('fatInput').value = record.fat;
@@ -2290,6 +2325,7 @@
         const lastRec = records[records.length - 1];
         
         let maxStreak = 0, curStreak = 0;
+        let maxNonGainStreak = 0, nonGainStreak = 0;
         let successCount = 0;
         let maxDrop = 0, maxGain = 0;
         let diffs = [];
@@ -2301,6 +2337,9 @@
                 if (dayDiff === 1 && diff < 0) curStreak++;
                 else curStreak = 0;
                 if (curStreak > maxStreak) maxStreak = curStreak;
+                // 통계의 연속 감량과 달리 배지의 '감량 또는 유지'는 같은 체중도 포함합니다.
+                nonGainStreak = dayDiff === 1 && diff <= 0 ? nonGainStreak + 1 : 0;
+                maxNonGainStreak = Math.max(maxNonGainStreak, nonGainStreak);
 
                 if (dayDiff === 1) {
                     // 일일 성공률과 변동성의 분모도 실제 전날 기록이 있는 쌍만 사용합니다.
@@ -2414,7 +2453,7 @@
         }
 
         return {
-            current, min, max, maxStreak, lastRec, diffs,
+            current, min, max, maxStreak, maxNonGainStreak, lastRec, diffs,
             successRate: diffs.length > 0 ? Math.round((successCount / diffs.length) * 100) : null,
             maxDrop: MathUtil.round(maxDrop), 
             maxGain: MathUtil.round(maxGain),
@@ -3327,9 +3366,7 @@
         const currentZoneFloor = Math.floor(s.current / 10) * 10; 
         const distToNextZone = s.current - currentZoneFloor; 
 
-        const d30 = new Date(); 
-        d30.setDate(d30.getDate() - 30);
-        const recentRecsForZone = AppState.records.filter(r => DateUtil.parse(r.date) >= d30);
+        const recentRecsForZone = getRecentRecordsByDays(30);
 
         if (distToNextZone > 0 && recentRecsForZone.length > 5) {
              const firstR = recentRecsForZone[0];
@@ -7148,7 +7185,7 @@
 	function renderBadges(s) {
         if(AppState.records.length === 0) return;
         const totalLost = MathUtil.diff(AppState.settings.startWeight, s.current);
-        const streak = s.maxStreak || 0;
+        const streak = s.maxNonGainStreak || 0;
         const longestRecordingRun = getLongestConsecutiveRecordRun(AppState.records);
 
         const flags = {
@@ -7212,7 +7249,7 @@
                 for(let i=6; i<AppState.records.length; i++) {
                     const slice = AppState.records.slice(i-6, i+1);
                     const diffs = [];
-                    for(let j=1; j<slice.length; j++) diffs.push(Math.abs(slice[j].weight - slice[j-1].weight));
+                    for(let j=1; j<slice.length; j++) diffs.push(Math.abs(MathUtil.diff(slice[j].weight, slice[j-1].weight)));
                     if(isConsecutiveDailyRecordRange(slice) && diffs.every(d => d <= 0.1)) { flags.equanimity = true; break; }
                 }
             }
@@ -7274,7 +7311,7 @@
                 if (flags.ottogi) break;
             }
 
-            if(AppState.records.length > 30) {
+            if(AppState.records.length >= 30 && isConsecutiveDailyRecordRange(AppState.records.slice(-30))) {
                 const last7 = AppState.records.slice(-7).reduce((a,b)=>a+b.weight,0)/7;
                 const last30 = AppState.records.slice(-30).reduce((a,b)=>a+b.weight,0)/30;
                 if(last7 < last30 - 0.5) flags.goldenCross = true;
@@ -7290,8 +7327,9 @@
 
             if(s.max - s.current >= 10) flags.reborn = true;
 
-            if(AppState.records.length >= 90) {
-                const threeMonthsAgo = DateUtil.addMonthsClamped(new Date(), -3);
+            const today = DateUtil.parse(DateUtil.format(new Date()));
+            if(AppState.records.length >= 90 && !DateUtil.isFuture(s.lastRec.date)) {
+                const threeMonthsAgo = DateUtil.addMonthsClamped(today, -3);
                 const recs = AppState.records.filter(r => DateUtil.parse(r.date) >= threeMonthsAgo);
                 if(recs.length > 0) {
                     const loss = MathUtil.diff(recs[0].weight, s.current);
@@ -7300,10 +7338,10 @@
                 }
             }
 
-            if(AppState.records.length >= 30) {
-                const oneMonthAgo = DateUtil.addMonthsClamped(new Date(), -1);
+            if(AppState.records.length >= 30 && !DateUtil.isFuture(s.lastRec.date)) {
+                const oneMonthAgo = DateUtil.addMonthsClamped(today, -1);
                 const rec = AppState.records.find(r => DateUtil.parse(r.date) >= oneMonthAgo);
-                if(rec && (rec.weight - s.current >= 4)) flags.weightExpert = true;
+                if(rec && MathUtil.diff(rec.weight, s.current) >= 4) flags.weightExpert = true;
             }
 
             flags.plateauDestroyer = hasConsecutivePlateauBreak(AppState.records, 14, 0.2);
@@ -7365,7 +7403,7 @@
             if(AppState.records.length >= 14) {
                  const recs14 = AppState.records.slice(-14);
                  const w14 = recs14.map(r => r.weight);
-                 if(isConsecutiveDailyRecordRange(recs14) && MathUtil.max(w14) - MathUtil.min(w14) <= 0.6) flags.parking = true;
+                 if(isConsecutiveDailyRecordRange(recs14) && MathUtil.diff(MathUtil.max(w14), MathUtil.min(w14)) <= 0.6) flags.parking = true;
             }
 
             flags.whoosh = hasConsecutivePlateauBreak(AppState.records, 4, 0.8);
@@ -7442,7 +7480,7 @@
                     const weightSlice = recordSlice.map(r=>r.weight);
                     const maxS = MathUtil.max(weightSlice);
                     const minS = MathUtil.min(weightSlice);
-                    if(isConsecutiveDailyRecordRange(recordSlice) && maxS - minS <= 0.4) { flags.maintainerQual = true; break; }
+                    if(isConsecutiveDailyRecordRange(recordSlice) && MathUtil.diff(maxS, minS) <= 0.4) { flags.maintainerQual = true; break; }
                 }
             }
             

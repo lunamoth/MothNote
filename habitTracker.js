@@ -227,6 +227,22 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         addEventListeners() {
+            // 백그라운드 탭에서는 자정 타이머가 지연될 수 있으므로 복귀할 때도 확인합니다.
+            let dayTimer;
+            const scheduleDayRefresh = () => {
+                clearTimeout(dayTimer);
+                if (document.hidden) return;
+                this.refreshForDateChange();
+                const now = new Date();
+                const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+                dayTimer = setTimeout(scheduleDayRefresh, midnight - now + 50);
+            };
+            document.addEventListener('visibilitychange', scheduleDayRefresh);
+            window.addEventListener('pageshow', scheduleDayRefresh);
+            window.addEventListener('focus', scheduleDayRefresh);
+            window.addEventListener('pagehide', () => clearTimeout(dayTimer));
+            scheduleDayRefresh();
+
             // [기능 추가] 부모 창(MothNote)로부터 테마 변경 메시지 수신
             window.addEventListener('message', (event) => {
                 // 보안을 위해 메시지 출처 확인
@@ -929,7 +945,23 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         // ----- RENDERING -----
+        refreshForDateChange() {
+            if (!this._renderedDay || this._renderedDay === this.getDateString(new Date())) return false;
+            this.render();
+            return true;
+        },
+
         render() {
+            const today = this.getDateString(new Date());
+            // '오늘'은 새 날짜를 따라가고, 직접 찾아본 날짜는 시간대가 바뀌어도 보존합니다.
+            if (this._renderedDay && this._renderedDay !== today
+                && this._selectionTime === this.state.currentDate.getTime()) {
+                const selected = this._selectionDay === this._renderedDay ? today : this._selectionDay;
+                this.state.currentDate = this.parseDateString(selected);
+            }
+            this._renderedDay = today;
+            this._selectionDay = this.getDateString(this.state.currentDate);
+            this._selectionTime = this.state.currentDate.getTime();
             this.updateActiveViewButton();
             this.renderFilters();
             
@@ -1171,7 +1203,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 summaryHtml = `
                     <div style="text-align: center; margin-bottom: 20px; color: var(--text-secondary-color);">
                         <p style="font-size: 1.2em; font-weight: 500;">
-                            오늘의 목표: ${completedHabits} / ${totalHabits} 완료!
+                            ${selectedDateStr === todayStr ? '오늘의 목표' : '선택한 날의 목표'}: ${completedHabits} / ${totalHabits} 완료!
                         </p>
                     </div>
                 `;
@@ -1949,6 +1981,10 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // ----- HABIT LOGIC & HELPERS -----
         updateCheck(habitId, dateStr, isChecked) {
+            if (this.refreshForDateChange() && dateStr !== this.getDateString(this.state.currentDate)) {
+                this.showToast('날짜가 바뀌었습니다. 새 날짜의 습관을 확인하고 다시 체크해주세요.', 'info');
+                return;
+            }
             const habit = this.state.habits.find(h => h.id == habitId);
             if (!habit) return;
             if (!this.isHabitDateWritable(habit, dateStr)) {
@@ -1982,6 +2018,10 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         handleHabitClick(habitId, dateStr, element) {
+            if (this.refreshForDateChange()) {
+                this.showToast('날짜가 바뀌어 달력을 갱신했습니다. 날짜를 확인하고 다시 체크해주세요.', 'info');
+                return;
+            }
             const habit = this.state.habits.find(h => h.id == habitId);
             if (!habit) return;
             if (!this.isHabitDateWritable(habit, dateStr)) {

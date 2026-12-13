@@ -533,6 +533,16 @@ export const renderNotes = () => {
     const activeEditorOwnsUnsavedDraft = state.isDirty
         && state.dirtyNoteId
         && state.activeNoteId === state.dirtyNoteId;
+    // 마지막 검색 일치 문구를 편집하면 자동 저장 직후 검색 결과에서 빠질 수 있습니다.
+    // 입력 중인 노트만 화면에 임시로 유지하고, 검색 캐시에는 일치한 항목만 남깁니다.
+    if (state.searchTerm && !viewData.isTrashView && state.activeNoteId
+        && editorBoundNoteId === state.activeNoteId
+        && (activeEditorOwnsUnsavedDraft || document.activeElement === noteTitleInput
+            || document.activeElement === noteContentTextarea)
+        && !sortedNotes.some(item => item.id === state.activeNoteId)) {
+        const editedNote = sourceNotes.find(item => item.id === state.activeNoteId);
+        if (editedNote) sortedNotes = [editedNote, ...sortedNotes];
+    }
     const activeNoteIsSelectable = !state.activeNoteId || sortedNotes.some(item => (
         item?.id === state.activeNoteId && isSelectableRenderedNote(item)
     ));
