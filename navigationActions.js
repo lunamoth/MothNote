@@ -6,7 +6,7 @@ import {
     searchInput, showConfirm, sortNotes, showToast
 } from './components.js';
 import { saveCurrentNoteIfChanged, finishPendingRename, toYYYYMMDD } from './itemActions.js';
-import { clearSortedNotesCache } from './renderer.js';
+import { clearSortedNotesCache, sortTrashNotesForDisplay } from './renderer.js';
 
 
 let searchDebounceTimer;
@@ -131,6 +131,16 @@ export const changeActiveNote = async (newNoteId) => {
     return true; // 성공적으로 노트를 변경했음을 반환
 };
 
+// 휴지통은 사용자 정렬을 지원하지 않지만 화면에는 최근 삭제한 항목부터 표시합니다.
+// 기존 선택이 없는 경우에만 목록과 같은 순서로 첫 노트를 찾습니다.
+const firstNoteInDisplayOrder = (notes, folder) => {
+    if (folder?.id === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) {
+        return sortTrashNotesForDisplay(notes)[0]?.id ?? null;
+    }
+    const ordered = folder?.isSortable === false ? notes : sortNotes(notes, state.noteSortOrder);
+    return ordered[0]?.id ?? null;
+};
+
 export const changeActiveFolder = async (newFolderId, options = {}) => {
     const isLatestRequest = reserveNavigationRequest();
     cancelPendingSearchRequest();
@@ -192,11 +202,7 @@ export const changeActiveFolder = async (newFolderId, options = {}) => {
         nextActiveNoteId = lastActiveNoteId;
     } 
     else if (selectableNotesInFolder.length > 0) {
-        const isSortable = folder?.isSortable !== false;
-        const notesToSelectFrom = isSortable
-            ? sortNotes(selectableNotesInFolder, state.noteSortOrder)
-            : selectableNotesInFolder;
-        nextActiveNoteId = notesToSelectFrom[0]?.id ?? null;
+        nextActiveNoteId = firstNoteInDisplayOrder(selectableNotesInFolder, folder);
     }
 
     setState({
@@ -246,7 +252,7 @@ const handleSearch = (searchTerm) => {
     const previousSearchTerm = state.searchTerm;
     const newState = { searchTerm };
     const { item: currentFolder } = findFolder(state.activeFolderId);
-    const isSortableView = currentFolder?.isSortable !== false;
+    const displayFolder = state.dateFilter ? null : currentFolder;
     
     if (searchTerm && !previousSearchTerm) {
         newState.preSearchActiveNoteId = state.activeNoteId;
@@ -263,14 +269,7 @@ const handleSearch = (searchTerm) => {
             (n.content ?? '').toLowerCase().includes(normalizedSearchTerm)
         );
         const selectableFilteredNotes = getSelectableNotes(filteredNotes);
-        const notesToSelectFrom = isSortableView ? sortNotes(selectableFilteredNotes, state.noteSortOrder) : selectableFilteredNotes;
-        
-        if (notesToSelectFrom.length > 0) {
-            nextActiveNoteId = notesToSelectFrom[0].id;
-        } else {
-            nextActiveNoteId = null;
-        }
-
+        nextActiveNoteId = firstNoteInDisplayOrder(selectableFilteredNotes, displayFolder);
     } else {
         clearSortedNotesCache();
         const notesInCurrentView = getCurrentViewNotes();
@@ -289,8 +288,7 @@ const handleSearch = (searchTerm) => {
         }
         
         if (nextActiveNoteId === null && selectableNotesInCurrentView.length > 0) {
-            const notesToSelectFrom = isSortableView ? sortNotes(selectableNotesInCurrentView, state.noteSortOrder) : selectableNotesInCurrentView;
-            nextActiveNoteId = notesToSelectFrom[0]?.id ?? null;
+            nextActiveNoteId = firstNoteInDisplayOrder(selectableNotesInCurrentView, displayFolder);
         }
 
         newState.preSearchActiveNoteId = null;

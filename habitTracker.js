@@ -501,6 +501,11 @@ document.addEventListener('DOMContentLoaded', () => {
                 const days = Array.from(new Set(rawDays
                     .map(parseFiniteNumericScalar)
                     .filter(day => Number.isInteger(day) && day >= 0 && day <= 6)));
+                // 달력/통계에서 적용한 실제 요일이 편집창에서도 유지되어야 합니다.
+                // 구버전의 days만 있거나 프리셋과 다른 경우 이름만 수정해도 일정이 바뀌지 않게 합니다.
+                if (days.length && (days.length !== defaultDays.length || days.some(day => !defaultDays.includes(day)))) {
+                    return { type: 'specific_days', days };
+                }
                 return { type, days: days.length ? days : defaultDays };
             };
             const getValidLocalDateTimestamp = (dateStr) => {
@@ -2743,21 +2748,18 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         
         checkComebackAchievement(habit, dateStr, isChecked) {
-            if (!isChecked) return;
-            
-            const today = this.parseDateString(dateStr);
-            let lastPracticeDate = null;
-            const sortedLogs = Object.keys(habit.logs)
-                .filter(d => d < dateStr && habit.logs[d].value > 0)
-                .sort().pop();
-            
-            if(sortedLogs) {
-                lastPracticeDate = this.parseDateString(sortedLogs);
-                const diffDays = this.getCalendarDayOffset(lastPracticeDate, today);
-                if (diffDays >= 7) {
-                    this.checkAchievement('comeback_king', true);
-                }
+            if (!isChecked || !this.isHabitDateWritable(habit, dateStr)) return;
+
+            // 일정이나 시작일이 바뀐 뒤 집계에서 제외되는 과거 로그는 건너뜁니다.
+            // 가장 가까운 유효 완료일만 필요하므로 전체 로그를 정렬하지 않습니다.
+            let previous = null;
+            for (const day of Object.keys(habit.logs)) {
+                if (day >= dateStr || (previous && day <= previous) || !this.isHabitCompletedOn(habit, day)) continue;
+                if (this.isHabitDateWritable(habit, day)) previous = day;
             }
+            if (!previous) return;
+            const restDays = this.getCalendarDayOffset(this.parseDateString(previous), this.parseDateString(dateStr)) - 1;
+            if (restDays >= 7) this.checkAchievement('comeback_king', true);
         },
 
         renderAchievements() {

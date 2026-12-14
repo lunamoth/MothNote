@@ -2411,6 +2411,8 @@ const exportCurrentData = async (settings) => {
             }
         };
         checkOptionalBackupSection(habitTrackerResult, habitBackupLabel, normalizeHabitTrackerImportValue);
+        checkOptionalBackupSection(legacyHabitResult, '구버전 습관 원본', normalizeLegacyHabitImportValue);
+        checkOptionalBackupSection(legacyHabitV2Result, '구버전 습관 V2 원본', normalizeLegacyHabitImportValue);
         checkOptionalBackupSection(dietChallengeResult, '다이어트 챌린지 기록', normalizeDietRecordsImportValue);
         checkOptionalBackupSection(dietChallengeSettingsResult, '다이어트 챌린지 설정', normalizeDietSettingsImportValue);
 
@@ -2531,7 +2533,7 @@ const exportCurrentData = async (settings) => {
             && chrome.runtime
             && typeof chrome.runtime.getManifest === 'function')
             ? chrome.runtime.getManifest().version
-            : '23.5.1';
+            : '32.13';
 
         // 폴더별 마지막 선택은 appState보다 localStorage 세션에서 더 자주 갱신됩니다.
         // 영구 저장본을 기준으로 백업하되, 현재 세션의 최신 선택을 덮어써서 오래된 탐색 상태가 내보내지지 않게 합니다.
@@ -3114,11 +3116,36 @@ const normalizeDietSettingsImportValue = value => {
     });
 };
 
-// 레거시 원본은 현재 형식으로 해석할 수 없더라도 복구 가치가 있으므로
-// 내용을 정제하지 않고 localStorage가 저장할 수 있는 문자열로만 확인합니다.
+// 내보낼 때는 손상 원문도 보존합니다. 복원 때는 트래커가 읽을 수 있는지
+// 별도 사본으로 검사하고, 통과한 경우에만 횟수·공백 등이 담긴 원문을 그대로 씁니다.
 const normalizeLegacyHabitImportValue = value => {
-    if (value === null || typeof value === 'string') return value;
-    throw new Error('구버전 습관 원본은 문자열 또는 null이어야 합니다.');
+    if (value === null) return null;
+    if (typeof value !== 'string') throw new Error('구버전 습관 원본은 문자열 또는 null이어야 합니다.');
+    const candidate = parseIntegratedImportValue(value, '구버전 습관');
+    if (!isPlainImportObject(candidate) || !Array.isArray(candidate.habits)) {
+        throw new Error('구버전 습관 목록을 확인할 수 없습니다.');
+    }
+
+    // habitTracker.migrateData와 같은 기준으로 V1의 횟수·불리언 기록을
+    // 검사용 완료 값으로 바꿉니다. V2는 이미 통합본과 같은 체크 기록입니다.
+    if (!candidate.version) {
+        const readNumber = raw => typeof raw === 'boolean' ? Number(raw) : parseFiniteImportNumber(raw);
+        for (const habit of candidate.habits) {
+            if (!isPlainImportObject(habit)) throw new Error('구버전 습관 항목이 올바르지 않습니다.');
+            const count = habit.type === 'count';
+            const goal = count && hasOwnDataField(habit, 'goal') ? readNumber(habit.goal) : 1;
+            if (goal === null || goal <= 0) throw new Error('구버전 습관 목표가 올바르지 않습니다.');
+            if (!hasOwnDataField(habit, 'logs')) habit.logs = {};
+            if (!isPlainImportObject(habit.logs)) throw new Error('구버전 습관 기록이 올바르지 않습니다.');
+            for (const [day, raw] of Object.entries(habit.logs)) {
+                const amount = readNumber(raw);
+                if (amount === null) throw new Error('구버전 습관 횟수가 올바르지 않습니다.');
+                habit.logs[day] = { value: Number(count ? amount >= goal : amount > 0) };
+            }
+        }
+    }
+    normalizeHabitTrackerImportValue(candidate);
+    return value;
 };
 
 const normalizeIntegratedImportFields = importedData => {
@@ -3175,14 +3202,14 @@ const INTEGRATED_IMPORT_TARGETS = Object.freeze([
         propertyName: 'legacyHabitTrackerData',
         label: '구버전 습관 원본',
         storageKey: LEGACY_HABIT_DATA_KEY,
-        isEmpty: value => value === null,
+        isEmpty: value => value === null || JSON.parse(value).habits.length === 0,
         hasMeaningfulCurrentData: () => true
     },
     {
         propertyName: 'legacyHabitTrackerDataV2',
         label: '구버전 습관 V2 원본',
         storageKey: LEGACY_HABIT_V2_DATA_KEY,
-        isEmpty: value => value === null,
+        isEmpty: value => value === null || JSON.parse(value).habits.length === 0,
         hasMeaningfulCurrentData: () => true
     },
     {
@@ -3220,8 +3247,19 @@ const getIntegratedImportImpact = normalizedIntegratedFields => {
         const importedValue = normalizedIntegratedFields[target.propertyName];
         if (!target.isEmpty(importedValue)) return;
 
-        const currentValue = localStorage.getItem(target.storageKey);
-        if (currentValue === null) return;
+        let currentValue = localStorage.getItem(target.storageKey);
+        // 통합본 → V2 → V1 순으로 읽으므로, 비어 있는 상위 키가 새로 생겨도
+        // 사용 중이던 하위 세대 기록이 보이지 않게 됩니다. 이 경우도 별도로 확인합니다.
+        if (currentValue === null && importedValue !== null) {
+            if (target.storageKey === HABIT_TRACKER_DATA_KEY) {
+                currentValue = localStorage.getItem(LEGACY_HABIT_V2_DATA_KEY)
+                    ?? localStorage.getItem(LEGACY_HABIT_DATA_KEY);
+            } else if (target.storageKey === LEGACY_HABIT_V2_DATA_KEY
+                && localStorage.getItem(HABIT_TRACKER_DATA_KEY) === null) {
+                currentValue = localStorage.getItem(LEGACY_HABIT_DATA_KEY);
+            }
+        }
+        if (currentValue === null || currentValue === importedValue) return;
 
         // 현재 값이 손상돼 파싱할 수 없는 경우에도 유일한 복구 원본일 수 있으므로,
         // 빈 백업으로 덮어쓰기 전에 반드시 삭제 경고를 표시합니다.
@@ -4260,7 +4298,7 @@ export const setupImportHandler = () => {
                 ];
                 const overwriteTarget = overwriteTargetLabels.map(escapeHtml).join(', ');
                 const clearedCurrentDataWarning = clearedCurrentDataLabels.length > 0
-                    ? `<br><br><strong>🚨 현재 데이터가 비워지는 항목:</strong><br>${clearedCurrentDataLabels.map(escapeHtml).join(', ')}`
+                    ? `<br><br><strong>🚨 기존 기록이 삭제되거나 가려질 수 있는 항목</strong><br>${clearedCurrentDataLabels.map(escapeHtml).join(', ')}`
                     : '';
 
                 const firstConfirm = await showConfirm({
@@ -4274,9 +4312,9 @@ export const setupImportHandler = () => {
                 if (clearedCurrentDataLabels.length > 0) {
                     const clearIntegratedDataConfirm = await showConfirm({
                         title: '🚨 부가 데이터 삭제 경고',
-                        message: `선택한 백업의 해당 항목이 비어 있어 현재의 <strong>${clearedCurrentDataLabels.map(escapeHtml).join(', ')}</strong> 데이터가 영구적으로 삭제됩니다.<br><br>정말로 이 데이터를 비우시겠습니까?`,
+                        message: `선택한 백업의 해당 항목이 비어 있어 현재의 <strong>${clearedCurrentDataLabels.map(escapeHtml).join(', ')}</strong> 기록이 삭제되거나 빈 데이터에 가려질 수 있습니다.<br><br>이대로 교체하시겠습니까?`,
                         isHtml: true,
-                        confirmText: '💥 예, 해당 데이터를 삭제합니다',
+                        confirmText: '💥 예, 빈 데이터로 교체합니다',
                         confirmButtonType: 'danger'
                     });
                     if (!clearIntegratedDataConfirm) {
@@ -4286,11 +4324,18 @@ export const setupImportHandler = () => {
                     }
                 }
 
-                if (sanitizedContent.folders.length === 0 && sanitizedContent.trash.length === 0) {
+                // 빈 폴더는 노트가 있다는 뜻이 아닙니다. 휴지통 안의 폴더도
+                // 실제 노트 수를 확인하고, 휴지통에만 기록이 있을 때는 이를 명시합니다.
+                if (!sanitizedContent.folders.some(folder => folder.notes.length > 0)) {
+                    const hasTrashedNote = sanitizedContent.trash.some(item =>
+                        getTrashItemKind(item) === CONSTANTS.ITEM_TYPE.NOTE || item.notes?.length > 0);
+                    const noteWarning = hasTrashedNote
+                        ? '가져올 파일에는 휴지통에만 노트가 있습니다.'
+                        : '가져올 파일에는 휴지통을 포함해 노트가 한 건도 없습니다.';
                     const finalConfirm = await showConfirm({
-                        title: '⚠️ 빈 데이터 경고',
-                        message: "가져올 파일에 노트나 폴더가 없습니다.<br><br>계속 진행하면 현재의 모든 데이터가 <strong>영구적으로 삭제되고 빈 상태로 초기화됩니다.</strong><br><br>정말로 모든 데이터를 지우시겠습니까?",
-                        isHtml: true, confirmText: '💥 예, 모든 데이터를 삭제합니다', confirmButtonType: 'danger'
+                        title: '⚠️ 빈 노트 목록 경고',
+                        message: `${noteWarning}<br><br>계속하면 <strong>기존 노트와 휴지통이 모두 파일 내용으로 교체됩니다.</strong> 이 작업은 되돌릴 수 없습니다.<br><br>계속하시겠습니까?`,
+                        isHtml: true, confirmText: '💥 예, 노트와 휴지통을 교체합니다', confirmButtonType: 'danger'
                     });
                     if (!finalConfirm) { showToast("데이터 가져오기 작업이 취소되었습니다.", CONSTANTS.TOAST_TYPE.ERROR); e.target.value = ''; return; }
                 }

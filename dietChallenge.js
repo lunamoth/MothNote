@@ -1280,8 +1280,8 @@
                 field?.addEventListener('focus', refreshDefaultRecordDate);
                 field?.addEventListener('beforeinput', refreshDefaultRecordDate);
             }
-            window.addEventListener('focus', refreshDefaultRecordDate);
-            window.addEventListener('pageshow', refreshDefaultRecordDate);
+            window.addEventListener('focus', refreshDailyView);
+            window.addEventListener('pageshow', refreshDailyView);
         }
         
         const persistedDietState = loadPersistedDietState(localStorage, AppState.settings);
@@ -1428,6 +1428,7 @@
 
         updateFilterButtons();
         updateUI();
+        scheduleDailyRefresh();
         if (AppState.state.recordsLoadFailed) {
             showToast(DIET_RECORD_RECOVERY_REQUIRED_MESSAGE);
         }
@@ -1450,19 +1451,38 @@
         debouncedSaveSettings.flush();
     };
 
-    // 새 탭을 닫거나 다른 페이지로 이동하는 순간이 500ms 지연 저장보다 빠르더라도
-    // 마지막 기록/설정을 잃지 않도록 브라우저 생명주기 이벤트에서 즉시 저장합니다.
-    window.addEventListener('pagehide', flushPendingStorageWrites);
+    let dailyRefreshTimer = null;
+    function scheduleDailyRefresh() {
+        clearTimeout(dailyRefreshTimer);
+        if (document.visibilityState === 'hidden') return;
+        const now = new Date();
+        const midnight = new Date(now);
+        midnight.setHours(24, 0, 0, 0);
+        dailyRefreshTimer = setTimeout(refreshDailyView, midnight.getTime() - now.getTime());
+    }
+
+    // 하루 종일 열린 탭도 날짜가 넘어가면 기간 통계를 다시 계산합니다.
+    // 기본 날짜만 바꾸고 사용자가 고른 날짜와 이미 입력한 값은 그대로 유지합니다.
+    function refreshDailyView() {
+        scheduleDailyRefresh();
+        if (document.visibilityState === 'hidden' || isParentTrackerReplacementPending()) return;
+        refreshDefaultRecordDate();
+        if (AppState.state.statsCacheDate && AppState.state.statsCacheDate !== DateUtil.format(new Date())) {
+            updateUI();
+        }
+    }
+
+    // 500ms 지연 저장이 끝나기 전에 화면을 벗어나도 마지막 기록과 설정을 보존합니다.
+    function suspendDailyView() {
+        clearTimeout(dailyRefreshTimer);
+        flushPendingStorageWrites();
+    }
+
+    window.addEventListener('pagehide', suspendDailyView);
     window.addEventListener('beforeunload', flushPendingStorageWrites);
     document.addEventListener('visibilitychange', () => {
-        if (document.visibilityState === 'hidden') {
-            flushPendingStorageWrites();
-        } else {
-            refreshDefaultRecordDate();
-            if (AppState.state.statsCacheDate && AppState.state.statsCacheDate !== DateUtil.format(new Date())) {
-                updateUI();
-            }
-        }
+        if (document.visibilityState === 'hidden') suspendDailyView();
+        else refreshDailyView();
     });
 
     function showToast(message) {
@@ -2358,10 +2378,10 @@
         const mean = MathUtil.mean(weights);
         const cv = mean !== 0 ? (stdDev / mean) * 100 : 0;
 
-        let fatChange = 0, lbmChange = 0;
+        let fatChange = null, lbmChange = null;
         const firstFatRec = records.find(r => r.fat);
         const lastFatRec = [...records].reverse().find(r => r.fat);
-        if(firstFatRec && lastFatRec) {
+        if(firstFatRec && lastFatRec && firstFatRec.date !== lastFatRec.date) {
             const startFatKg = firstFatRec.weight * (firstFatRec.fat / 100);
             const endFatKg = lastFatRec.weight * (lastFatRec.fat / 100);
             fatChange = MathUtil.diff(endFatKg, startFatKg);
@@ -2423,7 +2443,7 @@
             const avgThis = thisMonthRecs.reduce((a,b)=>a+b.weight,0)/thisMonthRecs.length;
             const avgLast = lastMonthRecs.reduce((a,b)=>a+b.weight,0)/lastMonthRecs.length;
             const diff = MathUtil.diff(avgThis, avgLast);
-            monthlyComp = `${diff > 0 ? '▲' : '▼'} ${Math.abs(diff).toFixed(1)}kg`;
+            monthlyComp = `${diff > 0 ? '▲' : diff < 0 ? '▼' : '➖'} ${Math.abs(diff).toFixed(1)}kg`;
         }
         
         let weeklyAvgLoss = '-';
@@ -2562,6 +2582,12 @@
         }
     }
 
+    function hasDailyRecordsThroughToday(days) {
+        return AppState.records.length >= days
+            && AppState.records[AppState.records.length - 1].date === DateUtil.format(new Date())
+            && isConsecutiveDailyRecordRange(AppState.records.slice(-days));
+    }
+
     function renderNewStats(s) {
         if(AppState.records.length === 0) return;
 
@@ -2569,10 +2595,10 @@
         const currentW = lastRec.weight;
 
         const maEl = AppState.getEl('maDisparityDisplay');
-        if(AppState.records.length >= 7 && isConsecutiveDailyRecordRange(AppState.records.slice(-7))) {
+        if(hasDailyRecordsThroughToday(7)) {
             const last7 = AppState.records.slice(-7);
             const avg7 = last7.reduce((a,b)=>a+b.weight, 0) / 7;
-            const disparity = MathUtil.diff(currentW, avg7);
+            const disparity = MathUtil.round(currentW - avg7, 2);
             maEl.innerText = (disparity > 0 ? '+' : '') + disparity.toFixed(2) + 'kg';
             DomUtil.setTextColor(maEl, disparity > 0 ? 'danger' : 'primary');
 
@@ -2671,17 +2697,13 @@
             if(maEl) maEl.innerText = '-';
         }
 
-        const totalLost = MathUtil.diff(AppState.settings.startWeight, s.current);
-        const totalDays = DateUtil.daysBetween(startD, lastD) || 1;
-        const weeklyEff = (totalLost / totalDays) * 7;
-        AppState.getEl('weeklyEffDisplay').innerText = `${weeklyEff.toFixed(2)} kg/주`;
-
-        if(totalLost > 0) {
-            const cost = totalDays / totalLost;
-            AppState.getEl('dietCostDisplay').innerText = `${cost.toFixed(1)}일/kg`;
-        } else {
-            AppState.getEl('dietCostDisplay').innerText = '-';
-        }
+        // 속도의 분자와 분모를 모두 실제로 관측한 두 시점에 맞춥니다.
+        // 설정의 시작 체중은 누적 감량/목표 진행률에서만 비교 기준으로 씁니다.
+        const measuredLoss = MathUtil.diff(AppState.records[0].weight, lastRec.weight);
+        AppState.getEl('weeklyEffDisplay').innerText = dayDiff > 0
+            ? `${(measuredLoss * 7 / dayDiff).toFixed(2)} kg/주` : '-';
+        AppState.getEl('dietCostDisplay').innerText = dayDiff > 0 && measuredLoss > 0
+            ? `${(dayDiff / measuredLoss).toFixed(1)}일/kg` : '-';
 
         const weekendImpacts = s.weekendWeightChanges.fridayToMonday;
         const wImpactEl = AppState.getEl('weekendImpactDisplay');
@@ -2695,7 +2717,7 @@
         }
 
         const shortTrendEl = AppState.getEl('shortTrendDisplay');
-        if(AppState.records.length >= 3 && isConsecutiveDailyRecordRange(AppState.records.slice(-3))) {
+        if(hasDailyRecordsThroughToday(3)) {
             const r3 = AppState.records[AppState.records.length-3];
             const r1 = AppState.records[AppState.records.length-1];
             const diff3 = MathUtil.diff(r1.weight, r3.weight);
@@ -2718,7 +2740,7 @@
         }
 
         const waterEl = AppState.getEl('waterIndexDisplay');
-        if(AppState.records.length >= 7 && isConsecutiveDailyRecordRange(AppState.records.slice(-7))) {
+        if(hasDailyRecordsThroughToday(7)) {
              const last7 = AppState.records.slice(-7);
              const avg7 = last7.reduce((a,b)=>a+b.weight,0)/last7.length;
              const dev = MathUtil.diff(s.current, avg7);
@@ -2813,7 +2835,9 @@
              if(mlCard) {
                  if (leanLoss > 0 && totalLoss > 2 && (leanLoss / totalLoss) > 0.4) {
                      mlCard.style.display = 'block';
-                     mlDisplay.innerText = `감량분의 ${Math.round(leanLoss / totalLoss * 100)}%`;
+                     mlDisplay.innerText = hasFatShare
+                         ? `감량분의 ${Math.round(leanLoss / totalLoss * 100)}%`
+                         : `제지방 ${leanLoss.toFixed(1)}kg 감소`;
                      DomUtil.setTextColor(mlDisplay, 'danger');
                  } else {
                      mlCard.style.display = 'none';
@@ -2840,8 +2864,7 @@
 
         // --- [NEW] v3.0.71 Sodium Warning ---
         const sodEl = AppState.getEl('sodiumWarningDisplay');
-        if(sodEl && AppState.records.length >= 2
-            && isNextCalendarDay(AppState.records[AppState.records.length-2], lastRec)) {
+        if(sodEl && hasDailyRecordsThroughToday(2)) {
             const diff = AppState.records[AppState.records.length-1].weight - AppState.records[AppState.records.length-2].weight;
             if (diff > 1.5) {
                 sodEl.innerText = "🚨 급등 감지";
@@ -2868,7 +2891,7 @@
         }
 
         const recentRecs30 = getRecentRecordsByDays(30);
-        const score = Math.round(recentRecs30.length / 30 * 100);
+        const score = Math.round(getRecentAdherence(recentRecs30));
         AppState.getEl('consistencyDisplay').innerText = `${score}%`;
 
         let observedDays = 0;
@@ -2970,8 +2993,7 @@
         const maxPlateau = s.plateau.longest;
         const lastRec = s.lastRec || {};
         const dayNames = ['일','월','화','수','목','금','토'];
-        const hasLastDailyChange = AppState.records.length >= 2
-            && isNextCalendarDay(AppState.records[AppState.records.length-2], lastRec);
+        const hasLastDailyChange = hasDailyRecordsThroughToday(2);
 
         // 1. 다이어트 성향 (Persona)
         const stdDev = s.stdDev || 0;
@@ -3009,7 +3031,7 @@
         }
 		
         // 4. 골든 크로스 / 데드 크로스 (Golden/Dead Cross)
-        if(AppState.records.length >= 31 && isConsecutiveDailyRecordRange(AppState.records.slice(-31))) {
+        if(hasDailyRecordsThroughToday(31)) {
             const last7 = AppState.records.slice(-7).reduce((a,b)=>a+b.weight,0)/7;
             const last30 = AppState.records.slice(-30).reduce((a,b)=>a+b.weight,0)/30;
             const prevRecs = AppState.records.slice(0, AppState.records.length-1);
@@ -3077,7 +3099,7 @@
         }
 
         // 8. 리바운드 경고 (Rebound Warning)
-        if(AppState.records.length >= 3 && isConsecutiveDailyRecordRange(AppState.records.slice(-3))) {
+        if(hasDailyRecordsThroughToday(3)) {
             const last3 = AppState.records.slice(-3);
             const drop3 = last3[0].weight - last3[2].weight;
             if(drop3 >= 2.0) {
@@ -3191,7 +3213,7 @@
         }
 
         // 16. 요요 위험도 경고 (Rapid Drop Warning)
-        if(AppState.records.length > 7 && isConsecutiveDailyRecordRange(AppState.records.slice(-7))) {
+        if(hasDailyRecordsThroughToday(7)) {
             const last7 = AppState.records.slice(-7);
             const totalDrop = MathUtil.diff(last7[0].weight, last7[last7.length-1].weight);
             if(totalDrop > 2.0) { 
@@ -3233,12 +3255,12 @@
             if(diff > 0) { gainStreak++; gainSum += diff; }
             else break;
         }
-        if(gainStreak >= 3 && gainSum >= 1.5) {
+        if(hasLastDailyChange && gainStreak >= 3 && gainSum >= 1.5) {
              htmlLines.push(`<li class="insight-item text-danger"><span class="insight-label">📉 손절매(Stop Loss) 제안:</span> "최근 3일 연속 증량 중이며 총 +${gainSum.toFixed(1)}kg입니다. 통계적으로 오늘 식단을 조절하지 않으면 2주 전 체중으로 복귀할 확률이 높습니다."</li>`);
         }
 
         const recentEight = AppState.records.slice(-8);
-        if (s.plateau.current >= 7 && recentEight.length === 8) {
+        if (s.plateau.current >= 7 && hasDailyRecordsThroughToday(8)) {
             const previousAverage = MathUtil.mean(recentEight.slice(0, 7).map(record => record.weight));
             const latestAverage = MathUtil.mean(recentEight.slice(1).map(record => record.weight));
             if (MathUtil.round(previousAverage - latestAverage, 2) > 0) {
@@ -3286,7 +3308,7 @@
 
         // 26. 마지막 기록과 최근 평균의 변화
         // const lastRec = ... (상단 공통 변수 lastRec 사용)
-        if (AppState.records.length > 7 && isConsecutiveDailyRecordRange(AppState.records.slice(-8))) {
+        if (hasDailyRecordsThroughToday(8)) {
             const lastRecVal = AppState.records[AppState.records.length-1].weight;
             const prevRecVal = AppState.records[AppState.records.length-2].weight;
             const diffLast = lastRecVal - prevRecVal;
@@ -3414,7 +3436,7 @@
         }
 
         // 37. 급격한 변동 경고 (RSI 로직 응용)
-        if (AppState.records.length > 14 && isConsecutiveDailyRecordRange(AppState.records.slice(-15))) {
+        if (hasDailyRecordsThroughToday(15)) {
             let gain = 0, loss = 0;
             const recent14 = AppState.records.slice(-15);
             for(let i=1; i<recent14.length; i++) {
@@ -3574,7 +3596,7 @@
         }
 
         // 53. 5일 이동평균선 돌파 (Moving Average Crossover)
-        if (AppState.records.length > 6 && isConsecutiveDailyRecordRange(AppState.records.slice(-6))) {
+        if (hasDailyRecordsThroughToday(6)) {
             const last5Avg = AppState.records.slice(-6, -1).reduce((a,b)=>a+b.weight,0)/5;
             if (s.current < last5Avg && AppState.records[AppState.records.length-2].weight > last5Avg) {
                  htmlLines.push(`<li class="insight-item"><span class="insight-label">📉 5일선 돌파:</span> "오늘 체중이 5일 이동평균선을 뚫고 내려갔습니다. 단기 하락 추세가 시작되었습니다."</li>`);
@@ -3673,7 +3695,7 @@
         }
 
         // 62. 뇌피셜 방지 (Fact Check)
-        if (AppState.records.length > 30 && isConsecutiveDailyRecordRange(AppState.records.slice(-30))) {
+        if (hasDailyRecordsThroughToday(30)) {
              const r7 = AppState.records.slice(-7);
              const r30 = AppState.records.slice(-30);
              const trend7 = r7[r7.length-1].weight - r7[0].weight;
@@ -3764,7 +3786,7 @@
         // current와 lastRec.weight는 같은 마지막 기록이므로 서로 비교하면 항상 false입니다.
         // 마지막 13개 연속 기록에서 11일 이상 유지된 뒤 마지막 날 0.2kg 이상
         // 감소한 경우만 표시합니다. 과거 정체기나 기록 공백을 현재 돌파로 오인하지 않습니다.
-        if (hasConsecutivePlateauBreak(AppState.records.slice(-13), 12, 0.2)) {
+        if (hasLastDailyChange && hasConsecutivePlateauBreak(AppState.records.slice(-13), 12, 0.2)) {
              htmlLines.push(`<li class="insight-item text-primary"><span class="insight-label">🚀 버티기는 승리한다:</span> "최근 11일 이상 하루 체중 변화가 0.2kg 미만으로 유지된 뒤 마지막 기록에서 0.2kg 이상 감소했습니다. 이후 추세는 추가 기록으로 확인해 보세요."</li>`);
         }
 
@@ -3873,10 +3895,10 @@
         rows.push(`<tr><td>최고 체중 기록일</td><td>${s.maxDate} (${s.max}kg)</td></tr>`);
         rows.push(`<tr><td>최저 체중 기록일</td><td>${s.minDate} (${s.min}kg)</td></tr>`);
         rows.push(`<tr><td>체중 표준 편차</td><td>${s.stdDev.toFixed(2)}</td></tr>`);
-        rows.push(`<tr><td>체지방량 변화</td><td>${s.fatChange ? s.fatChange.toFixed(1) + 'kg' : '-'}</td></tr>`);
-        rows.push(`<tr><td>제지방량 변화</td><td>${s.lbmChange ? s.lbmChange.toFixed(1) + 'kg' : '-'}</td></tr>`);
-        rows.push(`<tr><td>최대 일일 감량</td><td>${s.maxDrop}kg</td></tr>`);
-        rows.push(`<tr><td>최대 일일 증량</td><td>${s.maxGain}kg</td></tr>`);
+        rows.push(`<tr><td>체지방량 변화</td><td>${s.fatChange !== null ? s.fatChange.toFixed(1) + 'kg' : '-'}</td></tr>`);
+        rows.push(`<tr><td>제지방량 변화</td><td>${s.lbmChange !== null ? s.lbmChange.toFixed(1) + 'kg' : '-'}</td></tr>`);
+        rows.push(`<tr><td>최대 일일 감량</td><td>${s.diffs.length ? s.maxDrop + 'kg' : '-'}</td></tr>`);
+        rows.push(`<tr><td>최대 일일 증량</td><td>${s.diffs.length ? s.maxGain + 'kg' : '-'}</td></tr>`);
         rows.push(`<tr><td>최장 정체기</td><td>${s.plateau.longest}일</td></tr>`);
         
         table.innerHTML = rows.join('');
@@ -3910,8 +3932,9 @@
         }
         let winRows = [];
         dayNames.forEach((name, i) => {
-            const rate = totalStats[i] > 0 ? (winStats[i] / totalStats[i] * 100).toFixed(0) : 0;
-            winRows.push(`<tr><td>${name}</td><td>${rate}% (${winStats[i]}/${totalStats[i]})</td></tr>`);
+            const rate = totalStats[i] > 0
+                ? `${(winStats[i] / totalStats[i] * 100).toFixed(0)}% (${winStats[i]}/${totalStats[i]})` : '-';
+            winRows.push(`<tr><td>${name}</td><td>${rate}</td></tr>`);
         });
         AppState.getEl('dailyWinRateTable').innerHTML = winRows.join('');
 
@@ -4232,6 +4255,16 @@
         return { slopeKgPerDay: slope, weeklyKg: slope * 7, r2, count: records.length };
     }
 
+    function getRecentAdherence(recent30Records) {
+        if (!AppState.records.length) return 0;
+        const firstDate = DateUtil.parse(AppState.records[0].date);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        const elapsed = Math.round(DateUtil.daysBetween(firstDate, today)) + 1;
+        const span = Math.max(1, Math.min(30, elapsed));
+        return Math.min(100, new Set(recent30Records.map(r => r.date)).size / span * 100);
+    }
+
     function calcRecordingQuality() {
         if (AppState.records.length === 0) return null;
         const firstDate = DateUtil.parse(AppState.records[0].date);
@@ -4240,20 +4273,8 @@
         const uniqueDates = new Set(AppState.records.map(r => r.date));
         const fullAdherence = Math.min(100, uniqueDates.size / spanDays * 100);
 
-        // 최근 30일 성실도 역시 마지막 기록일이 아닌 오늘을 기준으로 계산합니다.
-        // 그렇지 않으면 수개월 전 기록을 마지막으로 중단한 사용자도 최근 성실도가
-        // 높게 표시되어 현재 기록 상태를 잘못 전달할 수 있습니다.
-        const today = new Date();
-        today.setHours(0, 0, 0, 0);
-        const cutoff30 = new Date(today);
-        cutoff30.setDate(cutoff30.getDate() - 29);
-        const recent30Records = AppState.records.filter(r => {
-            const recordDate = DateUtil.parse(r.date);
-            return recordDate >= cutoff30 && recordDate <= today;
-        });
-        const observedSpanThroughToday = Math.max(1, Math.round(DateUtil.daysBetween(firstDate, today)) + 1);
-        const recentSpan = Math.min(30, observedSpanThroughToday);
-        const recentAdherence = Math.min(100, new Set(recent30Records.map(r => r.date)).size / recentSpan * 100);
+        // 요약 카드와 상세 보고서가 첫 기록일부터 오늘까지 같은 기간을 사용합니다.
+        const recentAdherence = getRecentAdherence(getRecentRecordsByDays(30));
         const gaps = [];
         for (let i = 1; i < AppState.records.length; i++) {
             gaps.push(DateUtil.daysBetween(DateUtil.parse(AppState.records[i - 1].date), DateUtil.parse(AppState.records[i].date)));
@@ -4352,7 +4373,8 @@
         const fatChange = endFatKg - startFatKg;
         const leanChange = endLeanKg - startLeanKg;
         const weightChange = last.weight - first.weight;
-        const fatLossShare = weightChange < 0 ? Math.max(0, -fatChange) / Math.abs(weightChange) * 100 : null;
+        const fatLossShare = weightChange < 0 && fatChange <= 0 && leanChange <= 0
+            ? Math.min(100, -fatChange / Math.abs(weightChange) * 100) : null;
         let status = '해석 가능';
         if (weightChange < 0 && leanChange < -Math.abs(weightChange) * 0.35) status = '제지방 감소 주의';
         else if (weightChange < 0 && fatChange < 0 && leanChange >= -Math.abs(weightChange) * 0.2) status = '체성분 흐름 양호';
@@ -7437,7 +7459,7 @@
                 }
             }
 
-            if(s.fatChange < 0 && s.fatChange < totalLost * -1) flags.cleaning = true; 
+            if (s.fatChange !== null && s.fatChange < 0 && s.fatChange < totalLost * -1) flags.cleaning = true;
 
             for(let i=1; i<AppState.records.length; i++) {
                 if(AppState.records[i-1].weight - AppState.records[i].weight >= 1.0 && 

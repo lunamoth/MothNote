@@ -26,6 +26,7 @@ let autoSaveTimer = null; // 자동 저장을 위한 타이머
 let pendingTransactionalUpdateCount = 0;
 let pendingEditorBlockingUpdateCount = 0;
 let pendingNoteSave = null;
+let pendingNoteSnapshot = null;
 
 const syncTransactionActivity = () => {
     const isPerformingOperation = pendingTransactionalUpdateCount > 0;
@@ -282,7 +283,11 @@ export const persistEmergencyChangesBackupEntry = (entryKey, entryValue) => {
                 ? findFolder(entryValue.id).item
                 : findNote(entryValue.id).item);
         const capturedAt = Number(entryValue.capturedAt);
-        const committedAt = Number(targetItem?.updatedAt);
+        // 저장 요청 직후 시계가 뒤로 이동하면, 메모리에는 아직 이전 updatedAt만 있습니다.
+        // 같은 노트의 쓰기가 성공할 경우에 대비해 방금 전 저장을 시작한 시각도 하한에 포함합니다.
+        const inFlightAt = entryKey === 'noteUpdate' && pendingNoteSnapshot && pendingNoteSnapshot.noteId === entryValue.noteId
+            ? pendingNoteSnapshot.startedAt : 0;
+        const committedAt = Math.max(Number(targetItem?.updatedAt) || 0, inFlightAt);
         const currentEntry = { ...entryValue };
         if (Number.isFinite(capturedAt) && capturedAt > 0
             && Number.isFinite(committedAt) && committedAt > capturedAt) {
@@ -648,7 +653,9 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                 // 전체의 실패로 보고되어 사용자가 토글 작업을 재시도하지 않게 합니다.
                 if (calendarRenderer) {
                     try {
-                        const calendarRenderResult = calendarRenderer(true);
+                        // 저장만으로 날짜 셀을 교체하면 클릭 중인 셀이 사라집니다.
+                        // 월 변경과 자정 이외에는 기존 셀의 노트 표시만 갱신합니다.
+                        const calendarRenderResult = calendarRenderer();
                         if (calendarRenderResult && typeof calendarRenderResult.catch === 'function') {
                             calendarRenderResult.catch(error => {
                                 console.error('Calendar refresh failed after a successful data commit.', error);
@@ -1683,6 +1690,7 @@ export function saveCurrentNoteIfChanged() {
     // 입력 타이머, blur, 단축키와 화면 전환은 현재 노트의 마지막 저장을 함께 기다립니다.
     if (!pendingNoteSave && state.isDirty) {
         pendingNoteSave = Promise.resolve().then(saveCurrentNoteDraft).finally(() => {
+            pendingNoteSnapshot = null;
             pendingNoteSave = null;
         });
     }
@@ -1720,6 +1728,7 @@ async function saveCurrentNoteDraft() {
         return false;
     }
 
+    pendingNoteSnapshot = { noteId: noteIdToSave, startedAt: saveStartedAt };
     updateSaveStatus('saving');
 
     const { success, payload } = await performTransactionalUpdate(latestData => {
@@ -1878,8 +1887,22 @@ export async function handleUserInput() {
         return;
     }
 
-    clearTimeout(autoSaveTimer);
+    scheduleDraftSave();
+}
 
+export function handleEditorBlur(event) {
+    // 목록으로 포커스가 넘어간 순간 저장을 시작하면, click 전에 동기 렌더가
+    // 누른 행과 버튼을 제거합니다. 선택/작업 핸들러가 저장을 먼저 기다리며
+    // 클릭이 취소되는 경우에도 기존 자동 저장 타이머가 초안을 처리합니다.
+    if (event?.relatedTarget?.closest?.('#folder-list .item-list-entry, #note-list .item-list-entry')) {
+        if (state.isDirty) scheduleDraftSave();
+        return;
+    }
+    return saveCurrentNoteIfChanged();
+}
+
+function scheduleDraftSave() {
+    clearTimeout(autoSaveTimer);
     autoSaveTimer = setTimeout(() => {
         if (state.isDirty && state.dirtyNoteId === state.activeNoteId) {
             void saveCurrentNoteIfChanged();

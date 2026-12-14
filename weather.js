@@ -649,10 +649,10 @@
         return [...new Set(pieces)].filter((key) => OUTFIT_GARMENTS[key]);
     }
 
-    function scoreOutfitWeatherProtection({ code, precipitation, precipitationProbability, wind, gust, snowfall }) {
+    function scoreOutfitWeatherProtection({ code, hasWetSignal, precipitationProbability, wind, gust, hasSnowSignal }) {
         let score = 10;
-        if (WET_WEATHER_CODES.has(Number(code)) || (toFiniteNumber(precipitation) ?? 0) > 0 || (toFiniteNumber(precipitationProbability) ?? 0) >= 60) score += 45;
-        if (SNOW_WEATHER_CODES.has(Number(code)) || (toFiniteNumber(snowfall) ?? 0) > 0) score += 22;
+        if (hasWetSignal || precipitationProbability >= 60) score += 45;
+        if (hasSnowSignal) score += 22;
         if (THUNDERSTORM_CODES.has(Number(code))) score += 25;
         if ((toFiniteNumber(wind) ?? 0) >= 18) score += 18;
         if ((toFiniteNumber(gust) ?? 0) >= 30) score += 18;
@@ -660,30 +660,30 @@
     }
 
     function buildOutfitWeatherSnapshot(current, hourly, dailyData, aqiData) {
-        const intervalIndex = getPrecipitationStartIndex(hourly, current?.time);
         if (!current) return null;
         const closestIndex = getClosestHourlyIndex(current.time, hourly);
         const air = getAirQualityMetrics(aqiData, dailyData, current.time);
         const temperature = current.temperature_2m ?? current.temperature ?? getHourlyValue(hourly, 'temperature_2m', closestIndex);
         const apparent = current.apparent_temperature ?? getHourlyValue(hourly, 'apparent_temperature', closestIndex) ?? temperature;
         const precipitation = current.precipitation ?? getHourlyValue(hourly, 'precipitation', closestIndex) ?? 0;
-        const precipitationProbability = maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 6) ?? 0;
+        const next6 = getForecastSignals(current, hourly, 6);
+        const next24 = getForecastSignals(current, hourly, 24);
         return {
             temperature_2m: temperature,
             apparent_temperature: apparent,
             relative_humidity_2m: current.relative_humidity_2m ?? getHourlyValue(hourly, 'relative_humidity_2m', closestIndex),
             precipitation,
-            precipitation_probability: precipitationProbability,
-            precipitation_probability_24h: maxNextHourly(hourly, 'precipitation_probability', intervalIndex, 24),
-            snowfall: Math.max(toFiniteNumber(current.snowfall) ?? 0, sumNextHourly(hourly, 'snowfall', intervalIndex, 24) ?? 0),
+            precipitation_probability: next6.probability,
+            precipitation_probability_24h: next24.probability,
+            forecastWet: next24.wet,
+            forecastSnow: next24.snow,
+            forecastCode: next24.severeCode,
+            snowfall: current.snowfall,
             weather_code: current.weather_code ?? current.weathercode ?? getHourlyValue(hourly, 'weather_code', closestIndex),
             cloud_cover: current.cloud_cover ?? getHourlyValue(hourly, 'cloud_cover', closestIndex),
             wind_speed_10m: current.wind_speed_10m ?? current.windspeed ?? getHourlyValue(hourly, 'wind_speed_10m', closestIndex),
-            wind_gusts_10m: current.wind_gusts_10m ?? getHourlyValue(hourly, 'wind_gusts_10m', closestIndex) ?? maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 6),
-            max_wind_gust_24h: Math.max(
-                toFiniteNumber(maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24)) ?? 0,
-                toFiniteNumber(current.wind_gusts_10m) ?? 0
-            ),
+            wind_gusts_10m: current.wind_gusts_10m ?? getHourlyValue(hourly, 'wind_gusts_10m', closestIndex) ?? next6.peakGust,
+            max_wind_gust_24h: next24.peakGust,
             is_day: current.is_day ?? getHourlyValue(hourly, 'is_day', closestIndex) ?? 1,
             uv_index: air.uvValue ?? getHourlyValue(hourly, 'uv_index', closestIndex) ?? dailyData?.uv_index_max?.[0] ?? null,
             daily_high: dailyData?.temperature_2m_max?.[0] ?? null,
@@ -786,7 +786,7 @@
         const gust = toFiniteNumber(weather.max_wind_gust_24h ?? weather.wind_gusts_10m) ?? wind;
         const code = toFiniteNumber(weather.weather_code);
         const period = weather.periodLabel;
-        const codes = Array.isArray(weather.codes) ? weather.codes : [code];
+        const codes = Array.isArray(weather.codes) ? weather.codes : [code, weather.forecastCode];
         const wetCode = codes.find(value => WET_WEATHER_CODES.has(value));
         const snowCode = codes.find(value => SNOW_WEATHER_CODES.has(value));
         const thunderCode = codes.find(value => THUNDERSTORM_CODES.has(value));
@@ -839,8 +839,9 @@
             if (weather.partial) tips.push('일부 시간별 예보가 부족합니다. 외출 전 최신 예보를 다시 확인해 주세요.');
         }
 
-        const hasWetSignal = wetCode !== undefined || precipitation > 0 || precipitationProbability >= 55;
-        if (hasWetSignal) {
+        const hasSnowSignal = snowCode !== undefined || snowfall > 0 || weather.forecastSnow === true;
+        const hasWetSignal = hasSnowSignal || wetCode !== undefined || precipitation > 0 || weather.forecastWet === true;
+        if (hasWetSignal || precipitationProbability >= 55) {
             pieces.push('umbrella', feels <= 20 ? 'raincoat' : 'cap');
             const probabilityText = precipitationProbability > 0 ? `${period ? period + ' 최대' : '앞으로 24시간 최대'} 강수확률이 ${formatWithUnit(precipitationProbability, 0, '%')} 수준입니다.` : '강수 신호가 잡혀 있습니다.';
             advice.push(`${probabilityText} 우산 또는 방수 겉옷을 챙기시는 편이 좋습니다.`);
@@ -848,7 +849,7 @@
             tags.push('☔ 강수 대비');
         }
 
-        if (snowCode !== undefined || snowfall > 0) {
+        if (hasSnowSignal) {
             pieces.push('boots', 'gloves', 'scarf');
             advice.push('눈 신호가 있어 미끄럼 적고 물이 덜 스며드는 신발을 추천합니다.');
             tips.push('눈이 녹은 길에서는 발이 젖기 쉬우니 방수 신발이나 여분 양말을 고려하세요.');
@@ -867,11 +868,11 @@
             tags.push('🌬️ 바람 조정');
         }
 
-        if (period && (wind >= 18 || gust >= 30) && feels > 22) {
+        if ((wind >= 18 || gust >= 30) && feels > 22) {
             tips.push('바람이 강한 시간에는 너무 헐렁한 옷이나 모자에 주의하고, 이동 전 돌풍 예보를 확인해 주세요.');
             tags.push('🌬️ 강풍 대비');
         }
-        if (period && gust >= 50) {
+        if (gust >= 50) {
             tips.push('강한 돌풍이 예상됩니다. 우산이 뒤집힐 수 있으므로 방수 겉옷을 우선하고 실외 이동을 줄여 주세요.');
             tags.push('💨 강한 돌풍');
         }
@@ -903,8 +904,7 @@
 
         const protection = scoreOutfitWeatherProtection({
             code: thunderCode ?? wetCode ?? snowCode ?? code,
-            precipitation, precipitationProbability, wind, gust,
-            snowfall: snowCode !== undefined ? Math.max(snowfall, .01) : snowfall
+            hasWetSignal, precipitationProbability, wind, gust, hasSnowSignal
         });
         // 날짜별로 비·눈·일교차가 겹쳐도 중요한 추가 준비물을 누락하지 않습니다.
         const cleanPieces = period ? dedupeOutfitPieces(pieces) : dedupeOutfitPieces(pieces).slice(0, 9);
@@ -1054,13 +1054,30 @@
         let severeCode = THUNDERSTORM_CODES.has(code) || code === 82 ? code : null;
         let probability = null;
         let peakUv = null;
+        let peakGust = toFiniteNumber(current?.wind_gusts_10m);
+        let peakWind = toFiniteNumber(current?.wind_speed_10m ?? current?.windspeed);
+        const rainByHour = new Map();
+        let partialRainHours = false;
         const now = parseWeatherWallTime(current?.time);
         const end = now + hours * 3600000;
         if (Number.isFinite(now) && Array.isArray(hourly?.time)) {
             hourly.time.forEach((time, index) => {
                 const t = parseWeatherWallTime(time);
-                if (!(t > now && t - 3600000 < end)) return;
                 const value = key => toFiniteNumber(getHourlyValue(hourly, key, index));
+                // 풍속은 해당 시각의 값이고 돌풍은 그 시각에 끝나는 한 시간의 최댓값입니다.
+                if (t >= now && t < end) {
+                    const wind = value('wind_speed_10m');
+                    if (wind !== null && (peakWind === null || wind > peakWind)) peakWind = wind;
+                }
+                if (!(t > now && t - 3600000 < end)) return;
+                const gust = value('wind_gusts_10m');
+                if (gust !== null && (peakGust === null || gust > peakGust)) peakGust = gust;
+                const rain = value('precipitation');
+                if (rain !== null) {
+                    // 응답에 같은 시각이 반복되어도 한 구간의 양을 두 번 더하지 않습니다.
+                    rainByHour.set(t, Math.max(rainByHour.get(t) ?? rain, rain));
+                    partialRainHours ||= t - 3600000 < now || t > end;
+                }
                 const signal = readPrecipitation(value);
                 if (THUNDERSTORM_CODES.has(signal.code) || (signal.code === 82 && severeCode === null)) severeCode = signal.code;
                 snow ||= signal.snow;
@@ -1071,7 +1088,8 @@
                 if (uv !== null && (peakUv === null || uv > peakUv)) peakUv = uv;
             });
         }
-        return { snow, wet, severeCode, probability, peakUv };
+        const rainSum = rainByHour.size ? [...rainByHour.values()].reduce((sum, mm) => sum + mm, 0) : null;
+        return { snow, wet, severeCode, probability, peakUv, peakGust, peakWind, rainSum, partialRainHours };
     }
 
     function getOutdoorPrecipitationWarning(peakProbability, hasPrecipitation) {
@@ -1121,11 +1139,6 @@
         const numeric = (Array.isArray(values) ? values : []).map(toFiniteNumber).filter((value) => value !== null);
         if (!numeric.length) return null;
         return numeric.reduce((sum, value) => sum + value, 0) / numeric.length;
-    }
-
-    function sumNextHourly(hourly, variable, startIndex, hours) {
-        const values = getNextHourlyNumbers(hourly, variable, startIndex, hours);
-        return values.length ? values.reduce((sum, value) => sum + value, 0) : null;
     }
 
     function getHourlyEntry(hourly, variable, index) {
@@ -1314,14 +1327,10 @@
     }
 
     function buildRiskSignals(current, hourly, dailyData, aqiData, startIndex, signals = getForecastSignals(current, hourly, 24)) {
-        const intervalIndex = getPrecipitationStartIndex(hourly, current?.time);
         const risks = [];
         const maxRainProb = signals.probability;
-        const rainSum24 = sumNextHourly(hourly, 'precipitation', intervalIndex, 24);
-        const maxGust = Math.max(
-            toFiniteNumber(maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24)) ?? 0,
-            toFiniteNumber(current?.wind_gusts_10m) ?? 0
-        );
+        const rainSum24 = signals.rainSum;
+        const maxGust = signals.peakGust;
         const air = getAirQualityMetrics(aqiData, dailyData, current?.time);
         const uvValue = getUvForForecast(air, signals);
         const todayHigh = toFiniteNumber(dailyData?.temperature_2m_max?.[0]);
@@ -1336,7 +1345,7 @@
         if (maxRainProb >= 65) {
             risks.push({ label: `강수확률 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 3 });
         } else if (rainSum24 >= 5) {
-            risks.push({ label: `예상 강수량 ${formatWithUnit(rainSum24, 1, ' mm')}`, severity: 3 });
+            risks.push({ label: `${signals.partialRainHours ? '겹치는 시간대 강수량 합계' : '예상 강수량'} ${formatWithUnit(rainSum24, 1, ' mm')}`, severity: 3 });
         } else if (maxRainProb >= 40) {
             risks.push({ label: `강수확률 ${formatWithUnit(maxRainProb, 0, '%')}`, severity: 2 });
         } else if (signals.wet && severeWeatherCode === null) {
@@ -1485,28 +1494,21 @@
     }
 
     function getRainAdvice(current, hourly, dailyData, startIndex, signals = getForecastSignals(current, hourly, 24)) {
-        const intervalIndex = getPrecipitationStartIndex(hourly, current?.time);
         const maxRainProb = signals.probability;
-        const rainSum24 = sumNextHourly(hourly, 'precipitation', intervalIndex, 24);
+        const rainSum24 = signals.rainSum;
         const currentPrecip = toFiniteNumber(current?.precipitation);
         const complete = hasCompleteForecastWindow(hourly, current?.time, PRECIPITATION_FIELDS, 24);
         const missing = complete ? '' : ' 일부 자료 누락으로 전체 예상량은 확정할 수 없습니다.';
         if (signals.snow) return { icon: '❄️', title: '강수·우산 판단', tag: '눈 가능', tone: 'warn', text: `눈 예보가 있습니다. 예상 적설 또는 강수 신호와 미끄럼, 시야 저하를 함께 확인해 주세요.${missing}` };
-        if ((maxRainProb ?? 0) >= 65 || (rainSum24 ?? 0) >= 10 || (currentPrecip ?? 0) > 0) return { icon: '☔', title: '강수·우산 판단', tag: '우산 권장', tone: 'warn', text: `앞으로 24시간 최대 강수확률은 ${formatWithUnit(maxRainProb, 0, '%')}, 시간별 예상 강수량 합계는 ${formatWithUnit(rainSum24, 1, ' mm')}입니다. 이동 시간이 길다면 우산을 챙기시는 편이 안전합니다.${missing}` };
+        if ((maxRainProb ?? 0) >= 65 || (rainSum24 ?? 0) >= 10 || (currentPrecip ?? 0) > 0) return { icon: '☔', title: '강수·우산 판단', tag: '우산 권장', tone: 'warn', text: `앞으로 24시간 최대 강수확률은 ${formatWithUnit(maxRainProb, 0, '%')}, 시간별 예상 강수량 합계${signals.partialRainHours ? '(양 끝 시간대 전체 포함)' : ''}는 ${formatWithUnit(rainSum24, 1, ' mm')}입니다. 이동 시간이 길다면 우산을 챙기시는 편이 안전합니다.${missing}` };
         if (signals.wet) return { icon: '🌂', title: '강수·우산 판단', tag: '강수 주의', tone: 'warn', text: `현재 또는 앞으로 24시간에 강수 신호가 있습니다. 이동 전 시간별 예보를 확인해 주세요.${missing}` };
         if ((maxRainProb ?? 0) >= 40) return { icon: '🌂', title: '강수·우산 판단', tag: '확률 확인', tone: 'info', text: `강수 가능성이 조금 있습니다. 앞으로 24시간 최대 강수확률은 ${formatWithUnit(maxRainProb, 0, '%')}입니다.${missing}` };
         if (!complete) return { icon: '❔', title: '강수·우산 판단', tag: '자료 확인', tone: 'info', text: '앞으로 24시간의 강수 자료가 일부 부족해 비 가능성이 낮다고 판단할 수 없습니다. 최신 예보를 확인해 주세요.' };
         return { icon: '🌤️', title: '강수·우산 판단', tag: '강수 낮음', tone: 'good', text: `앞으로 24시간 최대 강수확률은 ${formatWithUnit(maxRainProb, 0, '%')}로 낮은 편입니다.` };
     }
 
-    function getWindBriefing(current, hourly, dailyData, startIndex) {
-        const intervalIndex = getPrecipitationStartIndex(hourly, current?.time);
-        const maxWind = maxNextHourly(hourly, 'wind_speed_10m', startIndex, 24) ?? current?.windspeed ?? current?.wind_speed_10m;
-        const gustValues = [
-            maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24),
-            current?.wind_gusts_10m
-        ].map(toFiniteNumber).filter(value => value !== null);
-        const maxGust = gustValues.length ? Math.max(...gustValues) : null;
+    function getWindBriefing(current, hourly, dailyData, startIndex, signals = getForecastSignals(current, hourly, 24)) {
+        const { peakWind: maxWind, peakGust: maxGust } = signals;
         if (maxGust >= 50) return { tag: '강풍 유의', tone: 'danger', text: `최대 돌풍이 ${formatWithUnit(maxGust, 1, ' km/h')}까지 강해질 수 있습니다. 우산, 자전거, 해안가 이동에 유의하세요.` };
         if (maxGust >= 35 || (toFiniteNumber(maxWind) ?? 0) >= 30) return { tag: '바람 주의', tone: 'warn', text: `최대 풍속 ${formatWithUnit(maxWind, 1, ' km/h')}, 돌풍 ${formatWithUnit(maxGust, 1, ' km/h')} 수준입니다. 가벼운 물건은 고정하는 편이 좋습니다.` };
         if (!hasCompleteForecastWindow(hourly, current?.time, ['wind_speed_10m', 'wind_gusts_10m'], 24)) return { tag: '자료 확인', tone: 'info', text: '앞으로 24시간의 풍속 또는 돌풍 자료가 일부 부족해 바람이 무난하다고 판단할 수 없습니다. 최신 예보를 확인해 주세요.' };
@@ -1516,7 +1518,7 @@
     function getVentilationAdvice(aqiData, dailyData, current, hourly, startIndex) {
         const air = getAirQualityMetrics(aqiData, dailyData, current?.time);
         const signals = getForecastSignals(current, hourly, 6);
-        const wind = current?.windspeed ?? current?.wind_speed_10m ?? getHourlyValue(hourly, 'wind_speed_10m', startIndex);
+        const wind = signals.peakWind;
         if (air.hasAirQualityWarning) {
             const currentWarning = air.hasCurrentParticulateWarning
                 ? ` 현재 농도 PM10 ${formatNumber(air.pm10Current, 1, '--')}, PM2.5 ${formatNumber(air.pm25Current, 1, '--')} µg/m³에도 주의가 필요합니다.`
@@ -1525,8 +1527,8 @@
         }
         if (!air.hasAirQualityAssessment) return { tag: '자료 확인', tone: 'info', text: '대기질 자료가 부족합니다. 환기 전 실시간 대기질과 비·바람을 함께 확인해 주세요.' };
         if (signals.wet || signals.probability >= 60) return { tag: '강수 확인', tone: 'info', text: '현재 또는 가까운 6시간에 강수 신호가 있습니다. 창문을 열기 전 비·눈 여부를 확인하세요.' };
-        if ((toFiniteNumber(wind) ?? 0) >= 35) return { tag: '바람 확인', tone: 'info', text: `대기질은 무난하지만 바람이 다소 강할 수 있습니다. 짧은 환기가 적합합니다.` };
-        if (!hasCompleteForecastWindow(hourly, current?.time, PRECIPITATION_FIELDS, 6)
+        if (wind >= 35 || signals.peakGust >= 50) return { tag: '바람 확인', tone: 'info', text: `대기질은 무난하지만 바람이 다소 강할 수 있습니다. 짧은 환기가 적합합니다.` };
+        if (!hasCompleteForecastWindow(hourly, current?.time, [...PRECIPITATION_FIELDS, 'wind_speed_10m', 'wind_gusts_10m'], 6)
             || toFiniteNumber(wind) === null) return { tag: '자료 확인', tone: 'info', text: '비 또는 바람 자료가 부족해 환기 조건을 판단할 수 없습니다. 창문을 열기 전 최신 예보를 확인해 주세요.' };
         return { tag: '환기 무난', tone: 'good', text: `대기질이 대체로 무난하고 강한 비·바람 신호가 크지 않아 짧은 환기에 큰 부담은 적습니다.` };
     }
@@ -1547,10 +1549,9 @@
     }
 
     function getTravelAdvice(current, hourly, startIndex, signals = getForecastSignals(current, hourly, 12)) {
-        const intervalIndex = getPrecipitationStartIndex(hourly, current?.time);
         const maxRainProb = signals.probability;
         const minVisibility = minNextHourly(hourly, 'visibility', startIndex, 12);
-        const maxGust = maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 12);
+        const maxGust = signals.peakGust;
         const code = signals.severeCode;
         if (THUNDERSTORM_CODES.has(code)) return { tag: '뇌우 주의', tone: 'danger', text: '현재 또는 가까운 12시간에 뇌우 신호가 있습니다. 이동 전 실시간 기상 알림과 도로 상황을 확인하세요.' };
         if (minVisibility !== null && minVisibility < VERY_LOW_VISIBILITY_METERS) return { tag: '시야 매우 낮음', tone: 'danger', text: `가까운 12시간 최저 시정이 ${formatWithUnit(minVisibility, 0, ' m')} 수준입니다. 운전 시 감속과 차간거리 확보가 필요합니다.` };
@@ -2045,7 +2046,6 @@
         }
 
         const startIndex = getHourlyStartIndex(hourly, current.time);
-        const intervalIndex = getPrecipitationStartIndex(hourly, current.time);
         const closestIndex = getClosestHourlyIndex(current.time, hourly);
         const apparentNow = current.apparent_temperature ?? getHourlyValue(hourly, 'apparent_temperature', closestIndex) ?? current.temperature;
         const air = getAirQualityMetrics(aqiData, dailyData, current.time);
@@ -2056,15 +2056,13 @@
         const rainWindow = findPrecipitationWindow(hourly, current.time, 24);
         const outfit = getOutfitAdvice(apparentNow);
         const diurnal = getDiurnalRangeBriefing(dailyData);
-        const wind = getWindBriefing(current, hourly, dailyData, startIndex);
+        const wind = getWindBriefing(current, hourly, dailyData, startIndex, signals);
         const maxApparent = maxNextHourlyEntry(hourly, 'apparent_temperature', startIndex, 24);
         const minApparent = minNextHourlyEntry(hourly, 'apparent_temperature', startIndex, 24);
-        const outdoorGusts = [maxNextHourly(hourly, 'wind_gusts_10m', intervalIndex, 24), current.wind_gusts_10m]
-            .map(toFiniteNumber).filter((value) => value !== null);
         const outdoorCode = signals.severeCode ?? current.weathercode ?? current.weather_code;
         const outdoorVisibility = minNextHourly(hourly, 'visibility', startIndex, 24);
         const outdoorUv = getUvForForecast(air, signals);
-        let outdoor = getOutdoorActivityAdvice(outdoorUv, outdoorGusts.length ? Math.max(...outdoorGusts) : null, outdoorCode, air, outdoorVisibility);
+        let outdoor = getOutdoorActivityAdvice(outdoorUv, signals.peakGust, outdoorCode, air, outdoorVisibility);
         if (outdoor.tone === 'good') {
             const rainWarning = getOutdoorPrecipitationWarning(signals.probability, signals.wet);
             if (rainWarning) outdoor = rainWarning;

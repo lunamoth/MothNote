@@ -31,7 +31,7 @@ import {
     handleDelete,
     handleRestoreItem, 
     handlePermanentlyDeleteItem,
-    startRename, handleUserInput, saveCurrentNoteIfChanged, handleToggleFavorite, setCalendarRenderer,
+    startRename, handleUserInput, handleEditorBlur, saveCurrentNoteIfChanged, handleToggleFavorite, setCalendarRenderer,
     finishPendingRename,
     toYYYYMMDD,
     parseYYYYMMDDLocal,
@@ -680,7 +680,7 @@ class Dashboard {
             dietChallengeIframe: document.getElementById('diet-challenge-iframe'),
             closeDietChallengeBtn: document.getElementById('close-diet-challenge-btn'),
         };
-        this.internalState = { currentDate: state.dateFilter ? new Date(state.dateFilter) : new Date(), analogClockTimerId: null, digitalClockIntervalId: null, clockPanelVisible: true, weatherFetchController: null, weatherFetchPromise: null, weatherFetchKey: null, displayedMonth: null, clockFaceCache: null, };
+        this.internalState = { calendarToday: toYYYYMMDD(new Date()), currentDate: state.dateFilter ? new Date(state.dateFilter) : new Date(), analogClockTimerId: null, digitalClockIntervalId: null, clockPanelVisible: true, weatherFetchController: null, weatherFetchPromise: null, weatherFetchKey: null, displayedMonth: null, clockFaceCache: null, };
         this.observer = null;
     }
     init() {
@@ -904,7 +904,21 @@ class Dashboard {
         return weather;
     }
 
-    _updateDigitalClock() { if (!this.dom.digitalClock) return; this.dom.digitalClock.textContent = new Date().toLocaleTimeString('ko-KR', { hour: 'numeric', minute: 'numeric', hour12: true }); }
+    _updateDigitalClock() {
+        const now = new Date();
+        if (this.dom.digitalClock) {
+            this.dom.digitalClock.textContent = now.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: 'numeric', hour12: true });
+        }
+        const today = toYYYYMMDD(now);
+        const previous = this.internalState.calendarToday;
+        if (previous === today) return;
+        this.internalState.calendarToday = today;
+        // 자정이나 절전 복귀 시 오늘 표시를 갱신합니다. 필터 또는 직접 탐색한 다른 달은 유지합니다.
+        if (!state.dateFilter && toYYYYMMDD(this.internalState.currentDate)?.slice(0, 7) === previous?.slice(0, 7)) {
+            this.internalState.currentDate = now;
+        }
+        this.renderCalendar(true);
+    }
     _initAnalogClock(forceRedraw = false) { if (!this.dom.analogClockCanvas) return; if (this.internalState.analogClockTimerId) { clearTimeout(this.internalState.analogClockTimerId); this.internalState.analogClockTimerId = null; } if (forceRedraw || !this.internalState.clockFaceCache) this._drawStaticClockFace(); const ctx = this.dom.analogClockCanvas.getContext('2d'); const radius = this.dom.analogClockCanvas.height / 2; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.translate(radius, radius); this._drawHandsOnTop(); if (this.internalState.clockPanelVisible) this._scheduleAnalogClockUpdates({ drawImmediately: false }); }
     
     // [개선] 시계 디자인을 더 미려하게 수정합니다. (시계판, 눈금, 숫자)
@@ -1947,8 +1961,7 @@ const setupEventListeners = () => {
     if (noteTitleInput) {
         noteTitleInput.addEventListener('focus', resumeEditing);
         noteTitleInput.addEventListener('input', handleUserInput);
-        // [BUG FIX] blur 이벤트 핸들러를 async로 만들고 saveCurrentNoteIfChanged를 await 합니다.
-        noteTitleInput.addEventListener('blur', async () => await saveCurrentNoteIfChanged());
+        noteTitleInput.addEventListener('blur', handleEditorBlur);
         noteTitleInput.addEventListener('keydown', (e) => {
             if (e.isComposing || e.keyCode === 229) return;
             if (e.key === 'Enter' || e.key === 'Tab') {
@@ -1961,8 +1974,7 @@ const setupEventListeners = () => {
     if (noteContentTextarea) {
         noteContentTextarea.addEventListener('focus', resumeEditing);
         noteContentTextarea.addEventListener('input', handleUserInput);
-        // [BUG FIX] blur 이벤트 핸들러를 async로 만들고 saveCurrentNoteIfChanged를 await 합니다.
-        noteContentTextarea.addEventListener('blur', async () => await saveCurrentNoteIfChanged());
+        noteContentTextarea.addEventListener('blur', handleEditorBlur);
         noteContentTextarea.addEventListener('keydown', handleTextareaKeyDown);
     }
     if (searchInput) searchInput.addEventListener('input', handleSearchInput);
