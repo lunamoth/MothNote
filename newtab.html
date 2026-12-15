@@ -5,10 +5,21 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>🦋 MothNote</title>
     <link rel="stylesheet" href="style.css">
+    <!-- 첫 화면의 모듈만 HTML 파싱과 함께 요청합니다. 모듈 실행은 문서 파싱 후입니다. -->
+    <script type="module" src="app.js"></script>
+    <link rel="modulepreload" href="storage.js">
+    <link rel="modulepreload" href="itemActions.js">
+    <link rel="modulepreload" href="renderer.js">
+    <link rel="modulepreload" href="state.js">
+    <link rel="modulepreload" href="components.js">
+    <link rel="modulepreload" href="navigationActions.js">
+    <link rel="modulepreload" href="storageLock.js">
+    <link rel="modulepreload" href="emergencyRecoveryUtils.js">
+    <link rel="modulepreload" href="sanitizer.js">
 </head>
-<body>
+<body class="starting">
     <div id="toast-container"></div>
-    <div class="container">
+    <div class="container" inert>
         <aside class="panel" id="folders-panel">
             <header class="panel-header">
                 <h2>📁 MothNote</h2>
@@ -284,6 +295,5 @@
     <button id="zen-mode-toggle-btn" class="ripple-effect" title="🧘 젠 모드">🧘</button>
     <button id="theme-toggle-btn" class="ripple-effect" title="🎨 테마 전환">🌙</button>
 
-    <script type="module" src="app.js"></script>
 </body>
 </html>

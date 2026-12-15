@@ -64,14 +64,10 @@ export const storageRemove = (keys) =>
   });
 
 // [버그 수정] 순환 참조 해결을 위해 generateUniqueId를 state.js에서 가져오도록 수정합니다.
-import { state, setState, buildNoteMap, CONSTANTS, generateUniqueId, getFirstNonEmptyNoteLine } from './state.js';
-import { showToast, showConfirm, importFileInput, sortNotes, showAlert, showPrompt } from './components.js';
+import { state, setState, findFolder, CONSTANTS, generateUniqueId, getFirstNonEmptyNoteLine } from './state.js';
+import { showToast, showConfirm, importFileInput, compareNotes, showAlert, showPrompt } from './components.js';
 import { updateNoteCreationDates } from './itemActions.js';
-// [수정] welcomeNote.js에서 환영 메시지 내용을 가져옵니다.
-import { welcomeNoteContent } from './welcomeNote.js';
 import { escapeHtml } from './sanitizer.js';
-// [기능 추가] LunaFlowACT.js에서 노트 내용을 가져옵니다.
-import { lunaFlowACTContent } from './LunaFlowACT.js';
 import { withAppStateWriteLock } from './storageLock.js';
 import {
     parseEmergencyBackupChanges,
@@ -367,10 +363,12 @@ const sanitizeLastActiveNoteMap = (rawMap, data, idUpdateMaps = {}, markChanged 
     const folderIdUpdateMap = legacyMap || idUpdateMaps.folderIdUpdateMap || new Map();
     const noteIdUpdateMap = legacyMap || idUpdateMaps.noteIdUpdateMap || new Map();
 
-    const context = buildDataReferenceContext(data);
     const cleaned = Object.create(null);
+    const entries = Object.entries(sourceMap);
+    if (!entries.length) return cleaned;
+    const context = idUpdateMaps.referenceContext ?? buildDataReferenceContext(data);
 
-    for (const [folderId, noteId] of Object.entries(sourceMap)) {
+    for (const [folderId, noteId] of entries) {
         const normalizedFolderId = String(folderId);
         const normalizedNoteId = String(noteId);
         const newFolderId = getFolderIdAfterSanitization(normalizedFolderId, folderIdUpdateMap);
@@ -782,6 +780,73 @@ const preserveEmergencyIdRemaps = ({ sanitizedData, wasSanitized, folderIdUpdate
     }
 };
 
+// 호출자가 appState 쓰기 잠금을 보유합니다. 가져오기 상태가 없으면 대용량 롤백
+// 사본을 읽지 않습니다. 복구 중에는 백업 검증·복원·정리 후에 주 데이터를 읽습니다.
+const recoverPendingImport = async (importStatus) => {
+    const backupResult = await storageGet('appState_backup');
+    const backupPayload = backupResult.appState_backup;
+
+    if (importStatus === 'done') {
+        if (backupPayload) {
+            // [CRITICAL BUG FIX] 완료 플래그는 저장 순서만 나타낼 뿐, 실제 appState의
+            // 무결성을 보장하지 않습니다. 가져온 데이터를 검증하기 전에 롤백 백업을
+            // 삭제하면 누락·손상된 결과만 남아 이전 노트를 복구할 수 없습니다.
+            const importedResult = await storageGet('appState');
+            const hasImportedAppState = Object.prototype.hasOwnProperty.call(importedResult, 'appState')
+                && importedResult.appState !== null
+                && importedResult.appState !== undefined;
+            const pendingEmergencyBackup = localStorage.getItem(CONSTANTS.LS_KEY_EMERGENCY_CHANGES_BACKUP);
+            const verification = hasImportedAppState
+                ? verifyAndSanitizeLoadedData(
+                    JSON.parse(JSON.stringify(importedResult.appState)),
+                    readRecoveryDrafts(pendingEmergencyBackup).noteUpdate
+                )
+                : null;
+
+            if (!verification || verification.isTopLevelInvalid) {
+                console.warn('Completed import data failed integrity validation. Rolling back to the previous data.');
+                // 롤백은 주 데이터와 보조 저장소를 차례로 복원합니다. 첫 쓰기 전에
+                // 진행 상태로 되돌려야 중단 후 재시작 시 복원을 끝까지 다시 실행합니다.
+                localStorage.setItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS, 'true');
+                await restoreImportBackupPayload(backupPayload);
+                await storageRemove('appState_backup');
+                localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
+                return '가져온 데이터의 무결성 검사에 실패하여, 가져오기 이전 데이터로 안전하게 복구했습니다.';
+            }
+
+            // 복구 가능한 ID·메타데이터 문제는 백업을 버리기 전에 영구 저장합니다.
+            // 이 저장이 실패하면 예외가 전파되어 백업과 완료 플래그가 다음 재시도용으로 남습니다.
+            if (verification.wasSanitized) {
+                if (pendingEmergencyBackup !== null) preserveEmergencyIdRemaps(verification);
+                await storageSet({ appState: verification.sanitizedData });
+            }
+            await storageRemove('appState_backup');
+        }
+        // 성공 후 백업만 먼저 지워진 경우에도 완료 플래그가 영구히 남지 않게 정리합니다.
+        localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
+        return backupPayload ? CONSTANTS.MESSAGES.SUCCESS.IMPORT_SUCCESS : null;
+    }
+
+    if (importStatus === 'true' && backupPayload) {
+        console.warn('Incomplete import detected. Rolling back to previous data.');
+        // 롤백은 가져오기 직전 스냅샷을 그대로 복원해야 합니다. 복원 과정에서
+        // 정제된 빈 상태로 바꾸면 손상 원본을 유일한 복구 사본까지 잃을 수 있습니다.
+        await restoreImportBackupPayload(backupPayload);
+
+        await storageRemove('appState_backup');
+        localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
+        return '데이터 가져오기 작업이 비정상적으로 종료되어, 이전 데이터로 안전하게 복구했습니다.';
+    }
+
+    if (importStatus === 'true' && !backupPayload) {
+        console.warn("Inconsistent import state detected: flag is 'true' but no backup exists.");
+        localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
+        return '이전 데이터 가져오기 작업이 비정상적으로 중단되었습니다. 작업을 다시 시도해주세요.';
+    }
+
+    return null;
+};
+
 export const loadData = async () => {
     let recoveryMessage = null;
     let authoritativeData = null; // [버그 수정] 데이터 로딩 순서 제어를 위해 변수 위치 변경
@@ -790,79 +855,12 @@ export const loadData = async () => {
     let noteIdUpdateMap = new Map();
 
     try {
-        // 미완료 가져오기 복구는 같은 appState 저장 경계 안에서 판정·복원·정리합니다.
-        // 목적은 초기화/복구 경로의 데이터 무결성을 지키는 것입니다.
-        const importRecoveryMessage = await withAppStateWriteLock(async () => {
-            const importStatus = localStorage.getItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
-            const backupResult = await storageGet('appState_backup');
-            const backupPayload = backupResult.appState_backup;
-
-            if (importStatus === 'done') {
-                if (backupPayload) {
-                    // [CRITICAL BUG FIX] 완료 플래그는 저장 순서만 나타낼 뿐, 실제 appState의
-                    // 무결성을 보장하지 않습니다. 가져온 데이터를 검증하기 전에 롤백 백업을
-                    // 삭제하면 누락·손상된 결과만 남아 이전 노트를 복구할 수 없습니다.
-                    const importedResult = await storageGet('appState');
-                    const hasImportedAppState = Object.prototype.hasOwnProperty.call(importedResult, 'appState')
-                        && importedResult.appState !== null
-                        && importedResult.appState !== undefined;
-                    const pendingEmergencyBackup = localStorage.getItem(CONSTANTS.LS_KEY_EMERGENCY_CHANGES_BACKUP);
-                    const verification = hasImportedAppState
-                        ? verifyAndSanitizeLoadedData(
-                            JSON.parse(JSON.stringify(importedResult.appState)),
-                            readRecoveryDrafts(pendingEmergencyBackup).noteUpdate
-                        )
-                        : null;
-
-                    if (!verification || verification.isTopLevelInvalid) {
-                        console.warn('Completed import data failed integrity validation. Rolling back to the previous data.');
-                        // 롤백은 주 데이터와 보조 저장소를 차례로 복원합니다. 첫 쓰기 전에
-                        // 진행 상태로 되돌려야 중단 후 재시작 시 복원을 끝까지 다시 실행합니다.
-                        localStorage.setItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS, 'true');
-                        await restoreImportBackupPayload(backupPayload);
-                        await storageRemove('appState_backup');
-                        localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
-                        return '가져온 데이터의 무결성 검사에 실패하여, 가져오기 이전 데이터로 안전하게 복구했습니다.';
-                    }
-
-                    // 복구 가능한 ID·메타데이터 문제는 백업을 버리기 전에 영구 저장합니다.
-                    // 이 저장이 실패하면 예외가 전파되어 백업과 완료 플래그가 다음 재시도용으로 남습니다.
-                    if (verification.wasSanitized) {
-                        if (pendingEmergencyBackup !== null) preserveEmergencyIdRemaps(verification);
-                        await storageSet({ appState: verification.sanitizedData });
-                    }
-                    await storageRemove('appState_backup');
-                }
-                // 성공 후 백업만 먼저 지워진 경우에도 완료 플래그가 영구히 남지 않게 정리합니다.
-                localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
-                return backupPayload ? CONSTANTS.MESSAGES.SUCCESS.IMPORT_SUCCESS : null;
-            }
-
-            if (importStatus === 'true' && backupPayload) {
-                console.warn('Incomplete import detected. Rolling back to previous data.');
-                // 롤백은 가져오기 직전 스냅샷을 그대로 복원해야 합니다. 복원 과정에서
-                // 정제된 빈 상태로 바꾸면 손상 원본을 유일한 복구 사본까지 잃을 수 있습니다.
-                await restoreImportBackupPayload(backupPayload);
-
-                await storageRemove('appState_backup');
-                localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
-                return '데이터 가져오기 작업이 비정상적으로 종료되어, 이전 데이터로 안전하게 복구했습니다.';
-            }
-
-            if (importStatus === 'true' && !backupPayload) {
-                console.warn("Inconsistent import state detected: flag is 'true' but no backup exists.");
-                localStorage.removeItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
-                return '이전 데이터 가져오기 작업이 비정상적으로 중단되었습니다. 작업을 다시 시도해주세요.';
-            }
-
-            return null;
-        });
-
-        if (importRecoveryMessage) recoveryMessage = importRecoveryMessage;
-
-        // 2. 주 저장소를 단일 활성 문서의 저장 경계 안에서 읽고, 무결성 보정이 필요하면 같은 경계 안에서 저장합니다.
-        // 현재 문서 컨텍스트 안의 연속 작업 간 read-modify-write 안정성을 위한 처리입니다.
+        // 가져오기 상태 판정부터 최신 데이터의 검증·필요한 보정 저장까지 같은 잠금을 사용합니다.
         const loadedResult = await withAppStateWriteLock(async () => {
+            const importStatus = localStorage.getItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
+            if (importStatus === 'true' || importStatus === 'done') {
+                recoveryMessage = await recoverPendingImport(importStatus);
+            }
             const mainStorageResult = await storageGet('appState');
             // 키가 없는 최초 실행과 키는 존재하지만 null 등으로 손상된 상태를 구별합니다.
             // 손상 원본을 최초 실행으로 오인하면 기본 데이터를 덮어쓰게 됩니다.
@@ -874,8 +872,10 @@ export const loadData = async () => {
 
             if (hasStoredAppState) {
                 const pendingEmergencyBackup = localStorage.getItem(CONSTANTS.LS_KEY_EMERGENCY_CHANGES_BACKUP);
+                // get()이 이번 호출에 새로 전달한 객체만 검증합니다. 원본 저장소는 명시적인
+                // set() 전까지 바뀌지 않으므로 모든 본문을 다시 직렬화·파싱할 필요가 없습니다.
                 const verification = verifyAndSanitizeLoadedData(
-                    JSON.parse(JSON.stringify(loadedData)), readRecoveryDrafts(pendingEmergencyBackup).noteUpdate
+                    loadedData, readRecoveryDrafts(pendingEmergencyBackup).noteUpdate
                 );
                 if (verification.isTopLevelInvalid) {
                     throw createUnrecoverableAppStateError('저장된 노트 데이터의 최상위 구조가 손상되었습니다. 원본을 보존하기 위해 자동 초기화를 중단했습니다.');
@@ -1544,7 +1544,8 @@ export const loadData = async () => {
             finalState.favorites = new Set(authoritativeData.favorites || []);
             finalState.lastSavedTimestamp = authoritativeData.lastSavedTimestamp ?? null;
             const persistedLastActiveNotePerFolder = authoritativeData.lastActiveNotePerFolder || {};
-            finalState.lastActiveNotePerFolder = persistedLastActiveNotePerFolder;
+            // 세션의 폴더별 마지막 노트와 현재 선택을 같은 데이터로 검증합니다.
+            const referenceContext = buildDataReferenceContext(finalState);
 
             // 일부 구버전 appState가 세션 선택을 함께 저장한 경우에만 호환용으로 복원합니다.
             // 그 밖의 임의 키는 런타임 상태에 절대 병합하지 않습니다.
@@ -1577,56 +1578,40 @@ export const loadData = async () => {
                 finalState.activeFolderId = correctedFolderId;
                 finalState.activeNoteId = correctedNoteId;
                 finalState.noteSortOrder = lastSession.s ?? 'updatedAt_desc';
-                
-                // appState의 정상 기록을 기반으로 하되, 더 자주 갱신되는 localStorage 세션 값을 우선 병합합니다.
-                // 구버전 세션처럼 l 필드가 없더라도 영구 저장된 폴더별 마지막 선택 기록을 잃지 않습니다.
-                const sessionLastActiveNotePerFolder = lastSession.l && typeof lastSession.l === 'object' && !Array.isArray(lastSession.l)
-                    ? lastSession.l
-                    : {};
-                finalState.lastActiveNotePerFolder = sanitizeLastActiveNoteMap(
-                    {
-                        ...persistedLastActiveNotePerFolder,
-                        ...sessionLastActiveNotePerFolder
-                    },
-                    finalState,
-                    { folderIdUpdateMap, noteIdUpdateMap }
-                );
-            } else {
-                // 세션 저장소만 지워졌거나 가져오기 직후인 경우에는 appState의 유효한 선택 기록을 복원합니다.
-                finalState.lastActiveNotePerFolder = sanitizeLastActiveNoteMap(
-                    persistedLastActiveNotePerFolder,
-                    finalState,
-                    { folderIdUpdateMap, noteIdUpdateMap }
-                );
             }
 
-            finalState.totalNoteCount = finalState.folders.reduce((sum, f) => sum + (Array.isArray(f.notes) ? f.notes.length : 0), 0);
-            
-            setState(finalState);
-            buildNoteMap();
+            const sessionMap = lastSession?.l;
+            finalState.lastActiveNotePerFolder = sanitizeLastActiveNoteMap(
+                sessionMap && typeof sessionMap === 'object' && !Array.isArray(sessionMap)
+                    ? { ...persistedLastActiveNotePerFolder, ...sessionMap }
+                    : persistedLastActiveNotePerFolder,
+                finalState,
+                { folderIdUpdateMap, noteIdUpdateMap, referenceContext }
+            );
 
-            // 순환참조를 피하기 위해 동적 임포트 사용
-            const { findFolder } = await import('./state.js'); 
-            const folderExists = state.folders.some(f => f.id === state.activeFolderId) || Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(vf => vf.id === state.activeFolderId);
+            // setState가 폴더를 반영하면서 전체 노트 수와 noteMap도 한 번에 구성합니다.
+            setState(finalState);
+            const folderExists = referenceContext.noteIdsByFolder.has(state.activeFolderId)
+                || RESERVED_ITEM_IDS.has(state.activeFolderId);
 
             const getStartupNoteForFolder = (folderId) => {
+                const remembered = state.lastActiveNotePerFolder[folderId];
+                if (remembered) return remembered; // 위에서 유형과 소속을 검증한 ID입니다.
                 const { item: folder } = findFolder(folderId);
-                let selectableNotes = Array.isArray(folder?.notes) ? folder.notes : [];
+                const notes = folder?.notes ?? [];
+                const isTrash = folderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id;
+                if (!isTrash && folder?.isSortable === false) return notes[0]?.id ?? null;
 
-                if (folderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) {
-                    // 휴지통 최상위 배열에는 폴더와 노트가 섞여 있습니다. 시작 시 자동 선택은
-                    // 편집 가능한 실제 노트만 대상으로 하여 폴더 ID가 activeNoteId가 되지 않게 합니다.
-                    selectableNotes = [...selectableNotes]
-                        .filter(item => getTrashItemKind(item) === CONSTANTS.ITEM_TYPE.NOTE)
-                        .sort((a, b) => (b?.deletedAt ?? 0) - (a?.deletedAt ?? 0));
-                } else if (folder?.isSortable !== false) {
-                    selectableNotes = sortNotes(selectableNotes, state.noteSortOrder);
+                // 전체 정렬은 목록에서만 수행합니다. 같은 비교 규칙으로 첫 노트만 찾고,
+                // 동점이면 원래 순서를 유지합니다. 휴지통의 폴더는 편집 대상에서 제외합니다.
+                let first = null;
+                for (const note of notes) {
+                    if (isTrash && getTrashItemKind(note) !== CONSTANTS.ITEM_TYPE.NOTE) continue;
+                    if (!first || (isTrash
+                        ? (note.deletedAt ?? 0) > (first.deletedAt ?? 0)
+                        : compareNotes(note, first, state.noteSortOrder) < 0)) first = note;
                 }
-
-                const rememberedNoteId = state.lastActiveNotePerFolder?.[folderId] ?? null;
-                const rememberedNoteExists = rememberedNoteId
-                    && selectableNotes.some(note => String(note?.id ?? '') === String(rememberedNoteId));
-                return rememberedNoteExists ? rememberedNoteId : (selectableNotes[0]?.id ?? null);
+                return first?.id ?? null;
             };
 
             if (!folderExists) {
@@ -1643,12 +1628,16 @@ export const loadData = async () => {
             } else if (!isValidLastActiveReference(
                 state.activeFolderId,
                 state.activeNoteId,
-                buildDataReferenceContext(state)
+                referenceContext
             )) {
                 setState({ activeNoteId: getStartupNoteForFolder(state.activeFolderId) });
             }
 
         } else { // 데이터가 아예 없는 초기 실행
+            // 가이드 본문은 최초 실행에서만 필요합니다.
+            const [{ welcomeNoteContent }, { lunaFlowACTContent }] = await Promise.all([
+                import('./welcomeNote.js'), import('./LunaFlowACT.js')
+            ]);
             const now = new Date().getTime();
             const allIds = new Set(); // 생성된 ID를 추적하여 중복 방지
 
@@ -2533,7 +2522,7 @@ const exportCurrentData = async (settings) => {
             && chrome.runtime
             && typeof chrome.runtime.getManifest === 'function')
             ? chrome.runtime.getManifest().version
-            : '32.13';
+            : '33.0';
 
         // 폴더별 마지막 선택은 appState보다 localStorage 세션에서 더 자주 갱신됩니다.
         // 영구 저장본을 기준으로 백업하되, 현재 세션의 최신 선택을 덮어써서 오래된 탐색 상태가 내보내지지 않게 합니다.

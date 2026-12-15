@@ -1,14 +1,9 @@
-body {
-    /* FOUC 방지를 위해 초기에는 콘텐츠를 숨깁니다. */
+/* 저장된 테마를 적용하는 짧은 구간에만 감춥니다. 데이터 로드와 페이드인은 기다리지 않습니다. */
+body:not(.theme-applied) { visibility: hidden; }
+body.starting, body.starting .panel { transition: none; }
+/* 아직 선택이 확정되지 않은 동안 빈 노트 안내와 잘못된 작업 버튼이 나타나지 않게 합니다. */
+body.starting :is(#placeholder-container, #empty-trash-btn, #add-note-btn, #markdown-toggle-btn, #zen-mode-toggle-btn, #theme-toggle-btn) {
     visibility: hidden;
-    opacity: 0;
-    transition: opacity 0.2s ease-in; /* 부드럽게 나타나는 효과 */
-}
-
-body.theme-applied {
-    /* 테마 적용이 완료되면 콘텐츠를 보여줍니다. */
-    visibility: visible;
-    opacity: 1;
 }
 
 @layer base, layout, components;
@@ -131,9 +126,9 @@ body.theme-applied {
         gap: 0;
     }
     .panel {
+        /* 세 패널 아래는 단색입니다. 배경 전체를 흐리는 대신 기존 색과 그림자만 합성합니다. */
         background: var(--material-regular-bg);
-        -webkit-backdrop-filter: var(--blur-effect);
-        backdrop-filter: var(--blur-effect);
+        isolation: isolate;
         border: 1px solid var(--border-color);
         border-radius: var(--radius-md);
         display: flex;
@@ -476,6 +471,15 @@ body.theme-applied {
     
     .item-list { list-style: none; overflow-y: auto; padding: var(--spacing-sm); flex-grow: 1; }
     .item-list-entry { display: flex; align-items: center; gap: var(--spacing-sm); padding: 12px var(--spacing-md); border-radius: var(--radius-sm); cursor: pointer; user-select: none; font-size: 14px; line-height: 1.4; overflow: hidden; max-height: 80px; transition: background-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }
+    /* 긴 목록은 화면에 가까운 행부터 배치합니다. 모든 행의 텍스트·버튼·ID는
+       DOM에 유지해 검색, 키보드 이동과 드래그 대상이 사라지지 않도록 합니다. */
+    .item-list-entry.defer-layout {
+        content-visibility: auto;
+        contain-intrinsic-block-size: auto 24px;
+    }
+    #note-list .item-list-entry.defer-layout.has-snippet {
+        contain-intrinsic-block-size: auto 43.78px;
+    }
     .item-list-entry:focus-visible { outline: 2px solid var(--accent-color); outline-offset: -2px; box-shadow: 0 0 0 2px var(--material-opaque-bg), 0 0 0 4px var(--accent-color); }
     .item-list-entry:hover { background-color: var(--hover-bg-color); }
     .item-list-entry.active { background-color: var(--active-bg-color); }

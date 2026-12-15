@@ -377,19 +377,19 @@ export const showShortcutModal = () => {
     showAlert({ title: CONSTANTS.MODAL_TITLES.SHORTCUT_GUIDE, message: list, hideConfirmButton: true });
 };
 
+export const compareNotes = (a, b, sortOrder) => {
+    if (a.isPinned !== b.isPinned) return b.isPinned - a.isPinned;
+    switch (sortOrder) {
+        case 'createdAt_desc': return b.createdAt - a.createdAt;
+        case 'createdAt_asc': return a.createdAt - b.createdAt;
+        case 'updatedAt_asc': return a.updatedAt - b.updatedAt;
+        case 'title_asc': return (a.title ?? '').localeCompare(b.title ?? '', 'ko');
+        case 'title_desc': return (b.title ?? '').localeCompare(a.title ?? '', 'ko');
+        case 'updatedAt_desc': default: return b.updatedAt - a.updatedAt;
+    }
+};
+
 export const sortNotes = (notes, sortOrder) => {
     if (!notes) return [];
-    const sorted = [...notes];
-    sorted.sort((a, b) => {
-        if (a.isPinned !== b.isPinned) return b.isPinned - a.isPinned;
-        switch (sortOrder) {
-            case 'createdAt_desc': return b.createdAt - a.createdAt;
-            case 'createdAt_asc': return a.createdAt - b.createdAt;
-            case 'updatedAt_asc': return a.updatedAt - b.updatedAt;
-            case 'title_asc': return (a.title ?? '').localeCompare(b.title ?? '', 'ko');
-            case 'title_desc': return (b.title ?? '').localeCompare(a.title ?? '', 'ko');
-            case 'updatedAt_desc': default: return b.updatedAt - a.updatedAt;
-        }
-    });
-    return sorted;
+    return [...notes].sort((a, b) => compareNotes(a, b, sortOrder));
 };

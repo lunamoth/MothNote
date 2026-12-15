@@ -99,9 +99,7 @@ export const toYYYYMMDD = (dateInput) => {
 
 export const updateNoteCreationDates = () => {
     state.noteCreationDates.clear();
-    const allNotes = [...Array.from(state.noteMap.values()).map(e => e.note)];
-    
-    for (const note of allNotes) {
+    for (const { note } of state.noteMap.values()) {
         if (note.createdAt) {
             const dateStr = toYYYYMMDD(note.createdAt);
             if (dateStr) {

@@ -117,16 +117,15 @@ export const changeActiveNote = async (newNoteId) => {
         return false;
     }
 
+    // 선택 이력과 활성 행을 하나의 변경으로 알려 이전 본문을 다시 그리지 않습니다.
+    const selection = { activeNoteId: newNoteId };
     if (newNoteId && state.activeFolderId) {
-        setState({
-            lastActiveNotePerFolder: {
-                ...state.lastActiveNotePerFolder,
-                [state.activeFolderId]: newNoteId
-            }
-        });
+        selection.lastActiveNotePerFolder = {
+            ...state.lastActiveNotePerFolder,
+            [state.activeFolderId]: newNoteId
+        };
     }
-    
-    setState({ activeNoteId: newNoteId });
+    setState(selection);
     saveSession();
     return true; // 성공적으로 노트를 변경했음을 반환
 };

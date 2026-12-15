@@ -240,7 +240,7 @@ const ensureThemeApplied = () => {
     document.body?.classList.add('theme-applied');
 };
 
-const applyStoredTheme = (themeToggleBtn = null, { reveal = true } = {}) => {
+const applyStoredTheme = (themeToggleBtn) => {
     try {
         const currentTheme = localStorage.getItem('theme');
         const isDarkMode = currentTheme === 'dark';
@@ -250,10 +250,6 @@ const applyStoredTheme = (themeToggleBtn = null, { reveal = true } = {}) => {
         }
     } catch (error) {
         console.warn('Saved theme could not be applied. Continuing with the default theme.', error);
-    } finally {
-        // style.css는 body.theme-applied 전까지 화면을 숨깁니다.
-        // 테마 버튼이 없거나 초기화 중 예외가 나도 앱/오류 메시지가 보이도록 호출부에서 반드시 해제합니다.
-        if (reveal) ensureThemeApplied();
     }
 };
 
@@ -339,8 +335,7 @@ const openSettingsModal = async () => {
         return;
     }
 
-    // 초기화 실패 시에는 아래의 일반 설정 로드 단계에 도달하지 못합니다.
-    // 백업 복원을 위해 설정창을 열어도 기존 설정을 기본값처럼 표시하지 않습니다.
+    // 복구 도중 중단됐다면 마지막으로 남은 설정을 다시 확인합니다.
     if (window.hasInitializationFailed) loadAndApplySettings();
 
     // [기능 추가] 모달이 열릴 때마다 저장소 사용량을 업데이트합니다.
@@ -684,18 +679,23 @@ class Dashboard {
         this.observer = null;
     }
     init() {
-        this._setupVisibilityObserver(); this._initAnalogClock();
+        this._initAnalogClock();
+        this._startClocks(); // 첫 디지털 시각도 관찰자의 첫 콜백 전에 표시합니다.
         if (document.body) {
+            let dark = document.body.classList.contains('dark-mode');
             new MutationObserver(() => {
+                const nextDark = document.body.classList.contains('dark-mode');
+                if (dark === nextDark) return;
+                dark = nextDark;
                 // [BUG FIX] 테마 변경 후 스타일이 완전히 적용된 다음 프레임에 시계를 다시 그리도록 수정합니다.
                 // 이렇게 하면 getComputedStyle이 정확한 테마의 색상 값을 가져오는 것을 보장하여 레이스 컨디션을 해결합니다.
                 requestAnimationFrame(() => this._initAnalogClock(true));
             }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
         }
-        this._setupWeatherViewEvents();
         const refreshVisibleWeather = () => {
             if (!document.hidden && this.internalState.clockPanelVisible) void this.fetchWeather();
         };
+        this._setupVisibilityObserver(refreshVisibleWeather);
         let weatherRefreshTimer = null;
         const startWeatherRefreshTimer = () => {
             if (weatherRefreshTimer === null) {
@@ -710,11 +710,7 @@ class Dashboard {
         startWeatherRefreshTimer();
         document.addEventListener('visibilitychange', refreshVisibleWeather);
         window.addEventListener('online', refreshVisibleWeather);
-        this.renderCalendar(); this._setupCalendarEvents();
-        // [기능 추가] 습관 트래커 이벤트 설정
-        this._setupHabitTrackerEvents();
-        // [기능 추가] 다이어트 챌린지 이벤트 설정
-        this._setupDietChallengeEvents();
+        this.renderCalendar();
         // unload는 생략될 수 있습니다. pagehide에서는 정리하고 BFCache 복귀 시 재개합니다.
         window.addEventListener('pagehide', () => {
             stopWeatherRefreshTimer();
@@ -733,6 +729,14 @@ class Dashboard {
         });
     }
     
+    // 데이터 검증 전에는 시계·날씨·달력만 그립니다. 날짜 필터와 화면 이동은 검증 후에 연결합니다.
+    enableNavigation() {
+        this._setupWeatherViewEvents();
+        this._setupCalendarEvents();
+        this._setupHabitTrackerEvents();
+        this._setupDietChallengeEvents();
+    }
+
     // [기능 추가] 모든 패널을 숨기는 공통 헬퍼 함수
     _hideMainPanels() {
         if (this.dom.notesPanel) this.dom.notesPanel.style.display = 'none';
@@ -884,9 +888,21 @@ class Dashboard {
         }
     }
     
-    _setupVisibilityObserver() {
-        if (!this.dom.panel) return;
-        this.observer = new IntersectionObserver((entries) => { entries.forEach(entry => { this.internalState.clockPanelVisible = entry.isIntersecting; if (entry.isIntersecting) this._startClocks(); else this._stopClocks(); }); });
+    _setupVisibilityObserver(refreshVisibleWeather) {
+        if (!this.dom.panel || typeof IntersectionObserver !== 'function') return;
+        this.observer = new IntersectionObserver(entries => {
+            for (const entry of entries) {
+                const wasVisible = this.internalState.clockPanelVisible;
+                this.internalState.clockPanelVisible = entry.isIntersecting;
+                if (entry.isIntersecting) {
+                    this._startClocks();
+                    // 백그라운드나 젠 모드에서 가려졌던 패널을 열면 다음 주기를 기다리지 않습니다.
+                    if (!wasVisible) refreshVisibleWeather();
+                } else {
+                    this._stopClocks();
+                }
+            }
+        });
         this.observer.observe(this.dom.panel);
     }
     _startClocks() { if (!this.internalState.digitalClockIntervalId) { this._updateDigitalClock(); this.internalState.digitalClockIntervalId = setInterval(this._updateDigitalClock.bind(this), 1000); } if (!this.internalState.analogClockTimerId) this._scheduleAnalogClockUpdates(); }
@@ -906,8 +922,10 @@ class Dashboard {
 
     _updateDigitalClock() {
         const now = new Date();
-        if (this.dom.digitalClock) {
+        const minute = now.getHours() * 60 + now.getMinutes();
+        if (this.dom.digitalClock && minute !== this.internalState.displayedMinute) {
             this.dom.digitalClock.textContent = now.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: 'numeric', hour12: true });
+            this.internalState.displayedMinute = minute;
         }
         const today = toYYYYMMDD(now);
         const previous = this.internalState.calendarToday;
@@ -1771,6 +1789,7 @@ const handleListKeyDown = async (e, type) => {
     }
 };
 const handleGlobalKeyDown = async (e) => {
+    if (window.isInitializing || window.hasInitializationFailed) return;
     // 설정·확인 대화상자가 열려 있으면 그 창의 키보드 동작을 우선합니다.
     if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || document.querySelector('dialog[open]')) return;
 
@@ -2008,8 +2027,7 @@ const setupFeatureToggles = () => {
     }
 
     if (zenModeToggleBtn) {
-        const zenModeActive = localStorage.getItem('mothnote-zen-mode') === 'true';
-        if (zenModeActive) document.body.classList.add('zen-mode');
+        const zenModeActive = document.body.classList.contains('zen-mode');
         zenModeToggleBtn.textContent = zenModeActive ? '↔️' : '🧘';
         zenModeToggleBtn.title = zenModeActive ? '↔️ 젠 모드 종료' : '🧘 젠 모드';
         zenModeToggleBtn.addEventListener('click', async () => {
@@ -2020,8 +2038,6 @@ const setupFeatureToggles = () => {
             zenModeToggleBtn.title = isActive ? '↔️ 젠 모드 종료' : '🧘 젠 모드';
         });
     }
-
-    applyStoredTheme(themeToggleBtn);
 
     if(themeToggleBtn) {
         window.addEventListener('message', event => {
@@ -2167,19 +2183,44 @@ const setupGlobalEventListeners = () => {
     window.addEventListener('keydown', handleGlobalKeyDown);
 };
 
+const startDashboard = () => {
+    // 저장한 위치와 레이아웃으로 시작합니다. 날씨 요청은 노트 로드와 독립적으로 진행합니다.
+    try {
+        loadAndApplySettings();
+    } catch (e) {
+        console.warn("Failed to load and apply settings. Using default values.", e);
+    }
+    try {
+        dashboard = new Dashboard();
+        dashboard.init();
+    } catch (e) {
+        console.warn("Dashboard module failed to initialize. The app will continue without it.", e);
+    }
+};
+
 const init = async () => {
+    const container = document.querySelector('.container');
     try {
         window.isInitializing = true;
-        applyStoredTheme(document.getElementById('theme-toggle-btn'), { reveal: false });
-        
-        // --- 1. 핵심 경로 초기화 (실패 시 앱 전체 중단) ---
-        // 이 블록의 기능들은 앱의 기본 동작을 위해 반드시 성공해야 합니다.
+        applyStoredTheme(document.getElementById('theme-toggle-btn'));
         setupEventListeners();
         setupImportHandler();
         setupGlobalEventListeners();
+        const importStatus = localStorage.getItem(CONSTANTS.LS_KEY_IMPORT_IN_PROGRESS);
+        const restoring = importStatus === 'true' || importStatus === 'done';
+        document.body.classList.toggle('zen-mode', localStorage.getItem('mothnote-zen-mode') === 'true');
+        ensureThemeApplied();
+
+        // 본문과 목록은 복구가 끝나고 세션의 최종 선택이 확정된 뒤 한 번만 그립니다.
+        // 중단된 가져오기는 위치·설정까지 되돌릴 수 있으므로 이때만 위젯 시작을 늦춥니다.
+        const dataReady = loadData();
+        if (!restoring) startDashboard();
+        const { recoveryMessage } = await dataReady;
+        if (restoring) startDashboard();
+
+        window.isInitializing = false;
         subscribe(renderAll);
-        
-        const { recoveryMessage } = await loadData();
+        await renderAll();
         if (recoveryMessage) {
             showToast(recoveryMessage, CONSTANTS.TOAST_TYPE.SUCCESS, 8000);
         }
@@ -2188,7 +2229,10 @@ const init = async () => {
         // 핵심 경로 실패는 복구가 거의 불가능하므로 사용자에게 심각한 오류를 알립니다.
         // 이후 일반 편집/저장과 세션 기록을 막고, 명시적인 백업 복원은 계속 허용합니다.
         window.hasInitializationFailed = true;
+        // 젠 모드에서도 복원용 설정 버튼에 접근할 수 있어야 합니다.
+        document.body.classList.remove('zen-mode');
         ensureThemeApplied();
+        void renderEditor().catch(error => console.error('Editor lock after initialization failure failed:', error));
         if (e?.recoveryDeferred) {
             showToast(e.message, CONSTANTS.TOAST_TYPE.SUCCESS, 8000);
             return;
@@ -2198,48 +2242,32 @@ const init = async () => {
             ? `원본 보호를 위해 앱 시작을 중단했습니다. ${e.message} 재설치하거나 새 데이터를 만들지 말고 설정의 데이터 가져오기에서 정상 백업을 복원해 주세요.`
             : '앱의 핵심 기능을 불러오는 데 실패했습니다. 확장 프로그램을 다시 열어도 계속되면 정상 백업을 확인해 주세요.';
         showToast(errorMessage, CONSTANTS.TOAST_TYPE.ERROR, 0);
-        // finally 블록에서 isInitializing 플래그가 설정되도록 여기서 함수를 종료합니다.
         return;
     } finally {
-        // 성공하든 실패하든 초기화 상태 플래그는 해제합니다.
         window.isInitializing = false;
-        // 초기화 동안 읽기 전용이었던 편집기를 성공 시 다시 열고, 실패 시에는 잠급니다.
-        void renderEditor().catch(error => console.error('Editor refresh after initialization failed:', error));
-        ensureThemeApplied();
-    }
-
-    // --- 2. 부가 기능 초기화 (개별 실패 처리) ---
-    // 이 블록의 기능들은 실패하더라도 앱의 핵심 기능(노트 작성/읽기)은 계속 동작해야 합니다.
-    
-    try {
-        // [MAJOR BUG FIX] 대시보드 초기화보다 설정을 먼저 적용합니다.
-        // 이전에는 저장된 날씨 위치/단위가 적용되기 전에 기본값으로 첫 요청이 시작될 수 있었습니다.
-        loadAndApplySettings();
-    } catch(e) {
-        console.warn("Failed to load and apply settings. Using default values.", e);
+        // 복구 대화상자는 컨테이너 밖에 있어 로드 중에도 응답할 수 있습니다.
+        if (container) container.inert = false;
+        document.body.classList.remove('starting');
     }
 
     try {
-        // 대시보드는 가장 복잡하고 실패 가능성이 있는 부가 기능입니다.
-        dashboard = new Dashboard();
-        
-        // 대시보드에 의존하는 구독 로직을 이 블록 안으로 이동시킵니다.
-        let prevState = { ...state };
-        subscribe(() => {
-            if (prevState.dateFilter && !state.dateFilter && dashboard) {
-                dashboard.resetCalendarDate();
-                dashboard.renderCalendar();
-            }
-            prevState = { ...state };
-        });
-
-        dashboard.init();
-        setCalendarRenderer(dashboard.renderCalendar.bind(dashboard));
+        if (dashboard) {
+            dashboard.renderCalendar(); // 이미 그린 달력의 노트 표시만 반영합니다.
+            dashboard.enableNavigation();
+            setCalendarRenderer(dashboard.renderCalendar.bind(dashboard));
+            let wasFiltered = Boolean(state.dateFilter);
+            subscribe(() => {
+                if (wasFiltered && !state.dateFilter) {
+                    dashboard.resetCalendarDate();
+                    dashboard.renderCalendar();
+                }
+                wasFiltered = Boolean(state.dateFilter);
+            });
+        }
     } catch (e) {
-        console.warn("Dashboard module failed to initialize. The app will continue without it.", e);
-        // 사용자에게는 방해되는 오류 메시지를 보여주지 않습니다.
+        console.warn("Dashboard navigation failed to initialize.", e);
     }
-    
+
     try {
         // UI 토글 버튼(젠모드, 테마) 설정
         setupFeatureToggles();
@@ -2262,4 +2290,5 @@ const init = async () => {
     }
 };
 
-document.addEventListener('DOMContentLoaded', init);
+// newtab.html의 모듈 스크립트는 DOM 파싱 뒤 실행됩니다.
+void init();

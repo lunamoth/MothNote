@@ -1,6 +1,6 @@
 // renderer.js
 
-import { state, setState, findFolder, findNote, CONSTANTS, getFirstNonEmptyNoteLine } from './state.js';
+import { state, setState, findFolder, findNote, CONSTANTS } from './state.js';
 import {
     folderList, noteList, addNoteBtn, emptyTrashBtn, notesPanelTitle, noteSortSelect,
     editorContainer, placeholderContainer, noteTitleInput, noteContentTextarea, noteContentView,
@@ -26,41 +26,32 @@ const HIGHLIGHT_TERM_MAX_LENGTH = 50; // [버그 수정] 하이라이트를 적�
 const MAX_HIGHLIGHT_MATCHES = 200;
 const NOTE_SNIPPET_MAX_LENGTH = 180;
 
-// [MAJOR BUG FIX] 편집기 통계를 계산할 때 split()/match()로 단어·줄 수만큼의
-// 임시 배열을 만들지 않습니다. 대용량 노트도 본문 크기에 비례한 추가 메모리 없이
-// 한 번 순회하여 기존과 동일한 글자/단어/줄 수를 계산합니다.
+// 문자마다 정규식을 다시 호출하거나 단어·줄 배열을 만들지 않습니다.
+// 줄바꿈은 CRLF 한 쌍을 한 줄로 계산하며, 글자 수는 원문 길이를 그대로 사용합니다.
 const getTextStatistics = (content) => {
     const text = String(content ?? '');
-    if (!text) return { charCount: 0, wordCount: 0, lineCount: 0 };
-
     let wordCount = 0;
-    let lineCount = 1;
-    let inWord = false;
-    const whitespacePattern = /\s/;
-
-    for (let index = 0; index < text.length; index += 1) {
-        const char = text[index];
-        if (char === '\n' || (char === '\r' && text[index + 1] !== '\n')) lineCount += 1;
-
-        const isWhitespace = whitespacePattern.test(char);
-        if (isWhitespace) {
-            inWord = false;
-        } else if (!inWord) {
-            wordCount += 1;
-            inWord = true;
-        }
-    }
-
+    let lineCount = text ? 1 : 0;
+    const words = /\S+/g;
+    const breaks = /\r\n?|\n/g;
+    while (words.test(text)) wordCount++;
+    while (breaks.test(text)) lineCount++;
     return { charCount: text.length, wordCount, lineCount };
 };
 
-// [메이저 버그 수정] 긴 단일 행이나 대용량 본문 전체가 목록 DOM에 복사되지 않도록
-// 첫 번째 비어 있지 않은 행만 탐색하고, 미리보기 길이를 제한합니다.
+// 첫 유효 행이 수 MB여도 목록용으로는 앞부분만 잘라 씁니다. 잘린 위치에 공백만
+// 남았을 때는 같은 행에 실제 문자가 더 있는 경우에만 말줄임표를 붙입니다.
 const getFirstNonEmptyLineSnippet = content => {
-    const line = getFirstNonEmptyNoteLine(content);
-    return line.length > NOTE_SNIPPET_MAX_LENGTH
-        ? `${line.slice(0, NOTE_SNIPPET_MAX_LENGTH).trimEnd()}…`
-        : line;
+    const start = content.search(/\S/);
+    if (start < 0) return '';
+    const end = start + NOTE_SNIPPET_MAX_LENGTH;
+    const prefix = content.slice(start, end);
+    const lineBreak = prefix.search(/[\r\n]/);
+    if (lineBreak !== -1) return prefix.slice(0, lineBreak).trimEnd();
+    if (end >= content.length) return prefix.trimEnd();
+    const moreOnLine = /[^\S\r\n]*\S/y;
+    moreOnLine.lastIndex = end;
+    return moreOnLine.test(content) ? prefix.trimEnd() + '…' : prefix.trimEnd();
 };
 
 // [수정] marked 모듈을 안전하게 로드하는 비동기 함수를 추가합니다.
@@ -101,7 +92,6 @@ async function getMarkedParser() {
 
 const highlightText = (container, text, term) => {
     const safeText = text ?? '';
-    container.innerHTML = '';
     // [버그 수정] 검색어가 없거나, 텍스트가 없거나, 검색어가 너무 길면 하이라이트 없이 텍스트만 표시
     if (!term || !safeText || term.length > HIGHLIGHT_TERM_MAX_LENGTH) {
         container.textContent = safeText;
@@ -138,14 +128,14 @@ const highlightText = (container, text, term) => {
         fragment.appendChild(document.createTextNode(safeText.substring(lastIndex)));
     }
 
-    container.appendChild(fragment);
+    container.replaceChildren(fragment);
 };
 
 const _updateFolderListItemElement = (li, item, isBeingRenamed) => {
     const nameSpan = li.querySelector('.item-name');
     const countSpan = li.querySelector('.item-count');
 
-    const isVirtual = Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(vf => vf.id === item.id);
+    const isVirtual = virtualFolderIds.has(item.id);
     
     if (isBeingRenamed) {
         nameSpan.textContent = item.name;
@@ -173,10 +163,7 @@ const _updateFolderListItemElement = (li, item, isBeingRenamed) => {
 
 const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     const nameSpan = li.querySelector('.item-name');
-    const countSpan = li.querySelector('.item-count');
     const snippetDiv = li.querySelector('.item-snippet');
-
-    countSpan.style.display = 'none';
     
     const isTrashView = state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id;
 
@@ -213,21 +200,19 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     nameSpan.title = displayTitle;
     // --- [수정 끝] ---
 
-    const pinBtn = li.querySelector('.pin-btn');
-    if (pinBtn) {
-        const isPinned = !!item.isPinned;
-        pinBtn.textContent = isPinned ? '📍' : '📌';
-        pinBtn.title = isPinned ? '📍 노트 고정 해제' : '📌 노트 고정';
-        li.classList.toggle(CONSTANTS.CLASSES.PINNED, isPinned);
-        pinBtn.classList.toggle('pinned', isPinned);
+    // 기본 버튼 문구와 아이콘은 원형에 이미 들어 있습니다.
+    if (item.isPinned && !isTrashView) {
+        const pinBtn = li.querySelector('.pin-btn');
+        pinBtn.textContent = '📍';
+        pinBtn.title = '📍 노트 고정 해제';
+        li.classList.add(CONSTANTS.CLASSES.PINNED);
+        pinBtn.classList.add('pinned');
     }
-    
-    const favoriteBtn = li.querySelector('.favorite-btn');
-    if (favoriteBtn) {
-        const isFavorite = state.favorites.has(item.id);
-        favoriteBtn.textContent = isFavorite ? '⭐' : '☆';
-        favoriteBtn.title = isFavorite ? '⭐ 즐겨찾기에서 제거' : '☆ 즐겨찾기에 추가';
-        favoriteBtn.classList.toggle('favorited', isFavorite);
+    if (state.favorites.has(item.id) && !isTrashView) {
+        const favoriteBtn = li.querySelector('.favorite-btn');
+        favoriteBtn.textContent = '⭐';
+        favoriteBtn.title = '⭐ 즐겨찾기에서 제거';
+        favoriteBtn.classList.add('favorited');
     }
 
     const content = item.content || '';
@@ -235,8 +220,8 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     let snippetText = '';
     let showSnippet = false;
 
-    if (term && content && content.toLowerCase().includes(term.toLowerCase())) {
-        const index = content.toLowerCase().indexOf(term.toLowerCase());
+    const index = term && content ? content.toLowerCase().indexOf(term.toLowerCase()) : -1;
+    if (index >= 0) {
         const start = Math.max(0, index - 20);
         const end = Math.min(content.length, index + term.length + 30);
         snippetText = (start > 0 ? '...' : '') + content.substring(start, end) + (end < content.length ? '...' : '');
@@ -253,8 +238,7 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     if (showSnippet) {
         highlightText(snippetDiv, snippetText, term);
         snippetDiv.style.display = 'block';
-    } else {
-        snippetDiv.style.display = 'none';
+        li.classList.add('has-snippet');
     }
 };
 
@@ -263,7 +247,7 @@ const updateListItemElement = (li, item, type) => {
     const isFolderAndDateFiltering = type === CONSTANTS.ITEM_TYPE.FOLDER && state.dateFilter;
     li.classList.toggle(CONSTANTS.CLASSES.ACTIVE, isActive && !isFolderAndDateFiltering);
     
-    const isVirtual = Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(vf => vf.id === item.id);
+    const isVirtual = virtualFolderIds.has(item.id);
     const isTrashView = state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id;
     const isBeingRenamed = state.renamingItemId === item.id;
     
@@ -308,7 +292,7 @@ const getActionButtonsConfig = (item, type, isTrashView) => {
             buttons.push({ className: 'favorite-btn', textContent: '☆', title: '☆ 즐겨찾기에 추가' });
             buttons.push({ className: 'pin-btn', textContent: '📌', title: '📌 노트 고정' });
         }
-        if (!Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(vf => vf.id === item.id)) {
+        if (!virtualFolderIds.has(item.id)) {
             const itemTypeStr = type === CONSTANTS.ITEM_TYPE.NOTE ? '노트' : '폴더';
             buttons.push({ className: 'delete-item-btn', textContent: '🗑️', title: `🗑️ ${itemTypeStr} 휴지통으로` });
         }
@@ -316,10 +300,33 @@ const getActionButtonsConfig = (item, type, isTrashView) => {
     return buttons;
 };
 
+const rowTemplates = new Map();
+const virtualFolderIds = new Set(Object.values(CONSTANTS.VIRTUAL_FOLDERS).map(folder => folder.id));
+
 const createListItemElement = (item, type) => {
-    const fragment = itemTemplate.content.cloneNode(true);
-    const li = fragment.querySelector('.item-list-entry');
-    const actionsDiv = fragment.querySelector('.item-actions');
+    const isTrashView = type === CONSTANTS.ITEM_TYPE.NOTE && state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id;
+    const isVirtual = virtualFolderIds.has(item.id);
+    const key = isTrashView ? (Array.isArray(item.notes) ? 'trash-folder' : 'trash-note')
+        : isVirtual ? 'virtual' : type;
+    // 고정 버튼이 같은 행은 사용자 데이터가 없는 원형만 만들어 재사용합니다.
+    let template = rowTemplates.get(key);
+    if (!template) {
+        template = document.importNode(itemTemplate.content.firstElementChild, true);
+        template.tabIndex = -1;
+        template.querySelector(type === CONSTANTS.ITEM_TYPE.NOTE ? '.item-count' : '.item-snippet').remove();
+        // 들여쓰기용 텍스트 노드도 수천 번 복제하지 않도록 원형에서만 정리합니다.
+        for (const parent of [template, ...template.querySelectorAll('div')]) {
+            for (const child of [...parent.childNodes]) {
+                if (child.nodeType === Node.TEXT_NODE && !child.textContent.trim()) child.remove();
+            }
+        }
+        const actions = template.querySelector('.item-actions');
+        for (const config of getActionButtonsConfig(item, type, isTrashView)) {
+            actions.appendChild(createActionButton(config));
+        }
+        rowTemplates.set(key, template);
+    }
+    const li = template.cloneNode(true);
 
     li.dataset.id = item.id;
     // [수정] 타입이 없는 레거시 데이터를 위해 타입을 유추해서 data-type에 설정
@@ -330,15 +337,6 @@ const createListItemElement = (item, type) => {
         effectiveType = Array.isArray(item.notes) ? 'folder' : 'note';
     }
     li.dataset.type = effectiveType;
-    li.tabIndex = -1;
-    
-    // [버그 수정] isTrashView는 폴더 목록 렌더링 시에는 항상 false여야 합니다.
-    // 휴지통 전용 버튼(복원, 영구삭제)은 노트 목록 패널에만 표시되어야 하기 때문입니다.
-    const isTrashView = type !== CONSTANTS.ITEM_TYPE.FOLDER && state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id;
-    const actionButtons = getActionButtonsConfig(item, type, isTrashView);
-    
-    actionButtons.forEach(config => actionsDiv.appendChild(createActionButton(config)));
-    
     updateListItemElement(li, item, type);
     return li;
 };
@@ -363,11 +361,12 @@ const updatePinDivider = (listElement, items) => {
 
 const renderList = (listElement, items, type) => {
     const fragment = document.createDocumentFragment();
-    items.forEach(item => {
-        fragment.appendChild(createListItemElement(item, type));
+    items.forEach((item, index) => {
+        const row = createListItemElement(item, type);
+        if (index >= 32) row.classList.add('defer-layout');
+        fragment.appendChild(row);
     });
-    listElement.innerHTML = '';
-    listElement.appendChild(fragment);
+    listElement.replaceChildren(fragment);
     
     if (type === CONSTANTS.ITEM_TYPE.NOTE) {
         updatePinDivider(listElement, items);
@@ -391,7 +390,7 @@ export const renderFolders = () => {
 
     if (state.folders.length > 0) {
         fragment.appendChild(createSectionHeader('내 폴더'));
-        state.folders.forEach(folder => {
+        state.folders.forEach((folder, index) => {
             // [BUG FIX & DEFENSIVE CODE]
             // folder 객체나 folder.id가 유효하지 않은 경우(null, undefined 등),
             // 렌더링을 건너뛰고 콘솔에 경고를 남겨 문제를 즉시 파악할 수 있도록 합니다.
@@ -400,14 +399,15 @@ export const renderFolders = () => {
                 console.warn('Skipping rendering of an invalid folder object:', folder);
                 return; // 현재 반복을 건너뛰고 다음 폴더로 넘어갑니다.
             }
-            fragment.appendChild(createListItemElement(folder, CONSTANTS.ITEM_TYPE.FOLDER));
+            const row = createListItemElement(folder, CONSTANTS.ITEM_TYPE.FOLDER);
+            if (index >= 32) row.classList.add('defer-layout');
+            fragment.appendChild(row);
         });
     }
     
     fragment.appendChild(createListItemElement(CONSTANTS.VIRTUAL_FOLDERS.TRASH, CONSTANTS.ITEM_TYPE.FOLDER));
 
-    folderList.innerHTML = '';
-    folderList.appendChild(fragment);
+    folderList.replaceChildren(fragment);
 
     const calendarGrid = document.getElementById('calendar-grid');
     if (calendarGrid) {
@@ -478,6 +478,9 @@ const getActiveViewData = () => {
     return { name: `📁 ${activeFolderData.name}`, notes: activeFolderData.notes, isSortable: true, canAddNote: true, isTrashView: false };
 };
 
+// 같은 정렬 결과에서 편집을 시작하거나 선택만 바꾸면 기존 행을 그대로 둡니다.
+// 데이터·검색·이름 편집·폴더가 바뀐 경우에는 기존과 같이 목록을 다시 구성합니다.
+let lastNoteList = null;
 export const renderNotes = () => {
     const viewData = getActiveViewData();
     
@@ -486,6 +489,7 @@ export const renderNotes = () => {
     noteSortSelect.style.display = viewData.isSortable ? 'flex' : 'none';
     
     if (viewData.needsFolderSelection) {
+        lastNoteList = null;
         notesPanelTitle.textContent = '📝 노트';
         noteList.innerHTML = `<p class="placeholder" style="padding:12px; font-size:14px;">👈 먼저 폴더를<br>선택해주세요.</p>`;
         return;
@@ -556,12 +560,28 @@ export const renderNotes = () => {
         return;
     }
     
-    noteList.innerHTML = '';
     if (sortedNotes.length === 0) {
+        lastNoteList = null;
+        noteList.replaceChildren();
         const placeholderMessage = getPlaceholderMessage(viewData);
         if (placeholderMessage) noteList.innerHTML = `<div class="placeholder">${placeholderMessage}</div>`;
+    } else if (lastNoteList && lastNoteList.items === sortedNotes
+        && lastNoteList.folderId === state.activeFolderId && lastNoteList.favorites === state.favorites
+        && !state.searchTerm && !state.renamingItemId && !lastNoteList.renaming) {
+        if (lastNoteList.active !== state.activeNoteId) {
+            noteList.querySelector('.item-list-entry.active')?.classList.remove(CONSTANTS.CLASSES.ACTIVE);
+            if (state.activeNoteId) {
+                const id = CSS.escape(state.activeNoteId);
+                noteList.querySelector(`.item-list-entry[data-id="${id}"]`)?.classList.add(CONSTANTS.CLASSES.ACTIVE);
+            }
+            lastNoteList.active = state.activeNoteId;
+        }
     } else {
         renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
+        lastNoteList = {
+            items: sortedNotes, folderId: state.activeFolderId, active: state.activeNoteId,
+            renaming: state.renamingItemId, favorites: state.favorites
+        };
     }
 };
 
@@ -710,9 +730,14 @@ export const renderEditor = async () => {
     }
 };
 
-// [수정] renderEditor가 비동기가 되었으므로 renderAll도 비동기로 변경합니다.
-export const renderAll = async () => { 
-    renderFolders(); 
-    renderNotes(); 
-    await renderEditor(); 
+let folderInputs;
+export const renderAll = async () => {
+    const inputs = [state.folders, state.trash, state.favorites, state.totalNoteCount,
+        state.activeFolderId, state.dateFilter, state.renamingItemId];
+    if (!folderInputs || inputs.some((value, index) => value !== folderInputs[index])) {
+        renderFolders();
+        folderInputs = inputs;
+    }
+    renderNotes();
+    await renderEditor();
 };
