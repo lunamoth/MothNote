@@ -2522,8 +2522,24 @@
     Particle.prototype.update = function() { this.y += this.speedY; const canvas = DOM.weatherEffectsCanvas; if (this.type === 'snow') { this.x += this.speedX; if (this.y > canvas.height + this.radius) { this.y = -this.radius; this.x = Math.random() * canvas.width; } if (this.x > canvas.width + this.radius || this.x < -this.radius) { this.x = Math.random() * canvas.width; this.y = -this.radius; } } else if (this.type === 'rain') { if (this.y > canvas.height) { this.y = Math.random() * -50; this.x = Math.random() * canvas.width; } } };
     function updateAllParticleColors() { _appState.weatherEffect.particles.forEach(p => p.setColor()); }
     function createParticles(effectType) { const effect = _appState.weatherEffect; effect.particles = []; let numParticles; const canvasArea = DOM.weatherEffectsCanvas.width * DOM.weatherEffectsCanvas.height; if (effectType === 'snow') numParticles = Math.floor(canvasArea / CONFIG.PARTICLE_DENSITY_SNOW_DIVISOR); else if (effectType === 'rain' || effectType === 'rain_snow') numParticles = Math.floor(canvasArea / CONFIG.PARTICLE_DENSITY_RAIN_DIVISOR); else return; numParticles = Math.min(numParticles, CONFIG.MAX_PARTICLES); for (let i = 0; i < numParticles; i++) { let particleType = (effectType === 'rain_snow') ? (Math.random() > 0.5 ? 'rain' : 'snow') : effectType; effect.particles.push(new Particle(particleType)); } }
-    function animateParticles() { const effect = _appState.weatherEffect; weatherEffectsCtx.clearRect(0, 0, DOM.weatherEffectsCanvas.width, DOM.weatherEffectsCanvas.height); effect.particles.forEach(p => { p.update(); p.draw(); }); effect.animationFrameId = requestAnimationFrame(animateParticles); }
-    function startWeatherEffect(effectType) { const effect = _appState.weatherEffect; if (effect.animationFrameId) cancelAnimationFrame(effect.animationFrameId); effect.currentEffectType = effectType; effect.particles = []; weatherEffectsCtx.clearRect(0, 0, DOM.weatherEffectsCanvas.width, DOM.weatherEffectsCanvas.height); if (effectType) { createParticles(effectType); if (effect.particles.length > 0) animateParticles(); } }
+    function pauseWeatherEffect() {
+        const effect = _appState.weatherEffect;
+        if (effect.animationFrameId !== null) cancelAnimationFrame(effect.animationFrameId);
+        effect.animationFrameId = null;
+    }
+    function animateParticles() {
+        const effect = _appState.weatherEffect;
+        effect.animationFrameId = null;
+        if (document.hidden || !effect.particles.length) return;
+        weatherEffectsCtx.clearRect(0, 0, DOM.weatherEffectsCanvas.width, DOM.weatherEffectsCanvas.height);
+        effect.particles.forEach(p => { p.update(); p.draw(); });
+        effect.animationFrameId = requestAnimationFrame(animateParticles);
+    }
+    function resumeWeatherEffect() {
+        const effect = _appState.weatherEffect;
+        if (!document.hidden && effect.animationFrameId === null && effect.particles.length) animateParticles();
+    }
+    function startWeatherEffect(effectType) { const effect = _appState.weatherEffect; pauseWeatherEffect(); effect.currentEffectType = effectType; effect.particles = []; weatherEffectsCtx.clearRect(0, 0, DOM.weatherEffectsCanvas.width, DOM.weatherEffectsCanvas.height); if (effectType) { createParticles(effectType); resumeWeatherEffect(); } }
     
     // --- DATA FETCHING AND PROCESSING ---
     async function fetchJsonWithTimeout(url, { signal, ...options } = {}) {
@@ -4998,16 +5014,23 @@
             }
         };
         document.addEventListener('visibilitychange', () => {
-            if (document.hidden) stopRefreshTimer();
-            else {
+            if (document.hidden) {
+                stopRefreshTimer();
+                pauseWeatherEffect();
+            } else {
+                resumeWeatherEffect();
                 if (!globalRefreshPending) monthlyWeather?.sync();
                 void refreshWeatherIfNeeded();
                 startRefreshTimer();
             }
         });
-        window.addEventListener('pagehide', stopRefreshTimer);
+        window.addEventListener('pagehide', () => {
+            stopRefreshTimer();
+            pauseWeatherEffect();
+        });
         window.addEventListener('pageshow', () => {
             if (!document.hidden) {
+                resumeWeatherEffect();
                 startRefreshTimer();
                 void refreshWeatherIfNeeded();
             }

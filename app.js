@@ -706,9 +706,19 @@ class Dashboard {
             if (weatherRefreshTimer !== null) clearInterval(weatherRefreshTimer);
             weatherRefreshTimer = null;
         };
-        refreshVisibleWeather();
-        startWeatherRefreshTimer();
-        document.addEventListener('visibilitychange', refreshVisibleWeather);
+        // 숨겨진 새 탭에서는 표시할 위젯의 반복 작업을 멈추고, 복귀 즉시 최신 값을 반영합니다.
+        const syncVisibility = () => {
+            if (document.hidden) {
+                stopWeatherRefreshTimer();
+                this._stopClocks();
+                return;
+            }
+            if (this.internalState.clockPanelVisible) this._startClocks();
+            refreshVisibleWeather();
+            startWeatherRefreshTimer();
+        };
+        syncVisibility();
+        document.addEventListener('visibilitychange', syncVisibility);
         window.addEventListener('online', refreshVisibleWeather);
         this.renderCalendar();
         // unload는 생략될 수 있습니다. pagehide에서는 정리하고 BFCache 복귀 시 재개합니다.
@@ -723,9 +733,7 @@ class Dashboard {
         });
         window.addEventListener('pageshow', event => {
             if (!event.persisted) return;
-            startWeatherRefreshTimer();
-            if (this.internalState.clockPanelVisible) this._startClocks();
-            refreshVisibleWeather();
+            syncVisibility();
         });
     }
     
@@ -802,7 +810,7 @@ class Dashboard {
 
     _closeWeatherView({ restorePanels = true } = {}) {
         if (this.dom.weatherViewContainer) this.dom.weatherViewContainer.style.display = 'none';
-        if (this.dom.weatherIframe) this.dom.weatherIframe.src = 'about:blank';
+        if (this.dom.weatherIframe && this.dom.weatherIframe.getAttribute('src') !== 'about:blank') this.dom.weatherIframe.src = 'about:blank';
         if (restorePanels) this._restoreMainPanels();
     }
 
@@ -826,7 +834,7 @@ class Dashboard {
     // [기능 추가] 습관 트래커 닫기 함수
     _closeHabitTracker({ restorePanels = true } = {}) {
         if (this.dom.habitTrackerContainer) this.dom.habitTrackerContainer.style.display = 'none';
-        if (this.dom.habitTrackerIframe) this.dom.habitTrackerIframe.src = 'about:blank';
+        if (this.dom.habitTrackerIframe && this.dom.habitTrackerIframe.getAttribute('src') !== 'about:blank') this.dom.habitTrackerIframe.src = 'about:blank';
         if (restorePanels) this._restoreMainPanels();
     }
 
@@ -850,7 +858,7 @@ class Dashboard {
     // [기능 추가] 다이어트 챌린지 닫기 함수
     _closeDietChallenge({ restorePanels = true } = {}) {
         if (this.dom.dietChallengeContainer) this.dom.dietChallengeContainer.style.display = 'none';
-        if (this.dom.dietChallengeIframe) this.dom.dietChallengeIframe.src = 'about:blank';
+        if (this.dom.dietChallengeIframe && this.dom.dietChallengeIframe.getAttribute('src') !== 'about:blank') this.dom.dietChallengeIframe.src = 'about:blank';
         if (restorePanels) this._restoreMainPanels();
     }
     
@@ -905,7 +913,7 @@ class Dashboard {
         });
         this.observer.observe(this.dom.panel);
     }
-    _startClocks() { if (!this.internalState.digitalClockIntervalId) { this._updateDigitalClock(); this.internalState.digitalClockIntervalId = setInterval(this._updateDigitalClock.bind(this), 1000); } if (!this.internalState.analogClockTimerId) this._scheduleAnalogClockUpdates(); }
+    _startClocks() { if (document.hidden) return; if (!this.internalState.digitalClockIntervalId) { this._updateDigitalClock(); this.internalState.digitalClockIntervalId = setInterval(this._updateDigitalClock.bind(this), 1000); } if (!this.internalState.analogClockTimerId) this._scheduleAnalogClockUpdates(); }
     _stopClocks() { if (this.internalState.digitalClockIntervalId) { clearInterval(this.internalState.digitalClockIntervalId); this.internalState.digitalClockIntervalId = null; } if (this.internalState.analogClockTimerId) { clearTimeout(this.internalState.analogClockTimerId); this.internalState.analogClockTimerId = null; } }
     
     _getWeatherInfo(wmoCode, isDay = true) {
@@ -937,7 +945,7 @@ class Dashboard {
         }
         this.renderCalendar(true);
     }
-    _initAnalogClock(forceRedraw = false) { if (!this.dom.analogClockCanvas) return; if (this.internalState.analogClockTimerId) { clearTimeout(this.internalState.analogClockTimerId); this.internalState.analogClockTimerId = null; } if (forceRedraw || !this.internalState.clockFaceCache) this._drawStaticClockFace(); const ctx = this.dom.analogClockCanvas.getContext('2d'); const radius = this.dom.analogClockCanvas.height / 2; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.translate(radius, radius); this._drawHandsOnTop(); if (this.internalState.clockPanelVisible) this._scheduleAnalogClockUpdates({ drawImmediately: false }); }
+    _initAnalogClock(forceRedraw = false) { if (!this.dom.analogClockCanvas) return; if (this.internalState.analogClockTimerId) { clearTimeout(this.internalState.analogClockTimerId); this.internalState.analogClockTimerId = null; } if (forceRedraw || !this.internalState.clockFaceCache) this._drawStaticClockFace(); const ctx = this.dom.analogClockCanvas.getContext('2d'); const radius = this.dom.analogClockCanvas.height / 2; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.translate(radius, radius); this._drawHandsOnTop(); if (!document.hidden && this.internalState.clockPanelVisible) this._scheduleAnalogClockUpdates({ drawImmediately: false }); }
     
     // [개선] 시계 디자인을 더 미려하게 수정합니다. (시계판, 눈금, 숫자)
     _drawStaticClockFace() {
@@ -1054,11 +1062,15 @@ class Dashboard {
         if (drawImmediately) this._drawHandsOnTop();
 
         const scheduleNextMinute = () => {
+            if (document.hidden || !this.internalState.clockPanelVisible) {
+                this.internalState.analogClockTimerId = null;
+                return;
+            }
             // 초침이 없는 시계는 분 경계에서만 다시 그리면 됩니다. 매 프레임 RAF를
             // 돌리면 새 탭이 열려 있는 내내 불필요한 CPU·배터리를 사용합니다.
             const delayUntilNextMinute = 60000 - (Date.now() % 60000) + 50;
             this.internalState.analogClockTimerId = setTimeout(() => {
-                this._drawHandsOnTop();
+                if (!document.hidden && this.internalState.clockPanelVisible) this._drawHandsOnTop();
                 scheduleNextMinute();
             }, delayUntilNextMinute);
         };
@@ -1138,12 +1150,13 @@ class Dashboard {
         if (canDisplayStaleCache) {
             const { weather, temp } = cachedData.data;
             displayedStaleCache = cachedData;
-            this._setDashboardWeatherContent(weather.icon, temp);
-            this.dom.weatherContainer.title = buildDashboardWeatherTitle(
-                weather,
-                temp,
-                getDashboardWeatherRefreshStatus(cacheAge)
-            );
+            const title = buildDashboardWeatherTitle(weather, temp, getDashboardWeatherRefreshStatus(cacheAge));
+            if (this.dom.weatherContainer.title !== title
+                || this.dom.weatherContainer.querySelector('#weather-icon')?.textContent !== weather.icon
+                || this.dom.weatherContainer.querySelector('#weather-temp')?.textContent !== `${temp}°C`) {
+                this._setDashboardWeatherContent(weather.icon, temp);
+                this.dom.weatherContainer.title = title;
+            }
         }
 
         if (this.internalState.weatherFetchPromise && this.internalState.weatherFetchKey === requestKey) {

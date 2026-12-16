@@ -8,14 +8,14 @@
 // [보안 수정] 프로토타입 오염(Prototype Pollution)을 방지하기 위한 재귀적 객체 정제 함수입니다.
 // 외부 JSON 데이터를 파싱한 직후 이 함수를 호출하여 '__proto__', 'constructor', 'prototype' 같은
 // 위험한 키가 전역 Object 프로토타입을 오염시키는 것을 원천적으로 차단합니다.
+const dangerousPrototypeKeys = ['__proto__', 'constructor', 'prototype'];
 const sanitizeObjectForPrototypePollution = (obj) => {
     if (obj === null || typeof obj !== 'object') {
         return false; // 객체가 아니면 재귀를 중단합니다.
     }
 
     let removedUnsafeKey = false;
-    const dangerousKeys = ['__proto__', 'constructor', 'prototype'];
-    for (const key of dangerousKeys) {
+    for (const key of dangerousPrototypeKeys) {
         if (Object.prototype.hasOwnProperty.call(obj, key)) {
             delete obj[key];
             removedUnsafeKey = true;
@@ -25,7 +25,10 @@ const sanitizeObjectForPrototypePollution = (obj) => {
     // 객체의 모든 속성에 대해 재귀적으로 정제 함수를 호출합니다.
     for (const key in obj) {
         if (Object.prototype.hasOwnProperty.call(obj, key)) {
-            removedUnsafeKey = sanitizeObjectForPrototypePollution(obj[key]) || removedUnsafeKey;
+            const value = obj[key];
+            if (value !== null && typeof value === 'object') {
+                removedUnsafeKey = sanitizeObjectForPrototypePollution(value) || removedUnsafeKey;
+            }
         }
     }
     return removedUnsafeKey;
@@ -2522,7 +2525,7 @@ const exportCurrentData = async (settings) => {
             && chrome.runtime
             && typeof chrome.runtime.getManifest === 'function')
             ? chrome.runtime.getManifest().version
-            : '33.0';
+            : '34.0';
 
         // 폴더별 마지막 선택은 appState보다 localStorage 세션에서 더 자주 갱신됩니다.
         // 영구 저장본을 기준으로 백업하되, 현재 세션의 최신 선택을 덮어써서 오래된 탐색 상태가 내보내지지 않게 합니다.

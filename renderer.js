@@ -28,15 +28,20 @@ const NOTE_SNIPPET_MAX_LENGTH = 180;
 
 // 문자마다 정규식을 다시 호출하거나 단어·줄 배열을 만들지 않습니다.
 // 줄바꿈은 CRLF 한 쌍을 한 줄로 계산하며, 글자 수는 원문 길이를 그대로 사용합니다.
+let lastTextStatistics = null;
 const getTextStatistics = (content) => {
     const text = String(content ?? '');
+    // 같은 본문의 상태/선택 갱신에서는 전체 문자열을 다시 스캔하지 않습니다.
+    if (lastTextStatistics?.text === text) return lastTextStatistics.result;
     let wordCount = 0;
     let lineCount = text ? 1 : 0;
     const words = /\S+/g;
     const breaks = /\r\n?|\n/g;
     while (words.test(text)) wordCount++;
     while (breaks.test(text)) lineCount++;
-    return { charCount: text.length, wordCount, lineCount };
+    const result = { charCount: text.length, wordCount, lineCount };
+    lastTextStatistics = { text, result };
+    return result;
 };
 
 // 첫 유효 행이 수 MB여도 목록용으로는 앞부분만 잘라 씁니다. 잘린 위치에 공백만
@@ -461,7 +466,11 @@ const getPlaceholderMessage = (viewData) => {
 const getActiveViewData = () => {
     if (state.dateFilter) {
         const dateString = formatDateFilterLabel(state.dateFilter);
-        const sourceNotes = Array.from(state.noteMap.values()).map(e => e.note).filter(note => toYYYYMMDD(note.createdAt) === toYYYYMMDD(state.dateFilter));
+        const selectedDate = toYYYYMMDD(state.dateFilter);
+        const sourceNotes = [];
+        for (const { note } of state.noteMap.values()) {
+            if (toYYYYMMDD(note.createdAt) === selectedDate) sourceNotes.push(note);
+        }
         return { name: `📅 ${dateString}`, notes: sourceNotes, isSortable: true, canAddNote: false, isTrashView: false, isDateFilteredView: true };
     }
     const { item: activeFolderData } = findFolder(state.activeFolderId);
@@ -506,10 +515,11 @@ export const renderNotes = () => {
     } else {
         // [버그 수정] 필터링 로직 최적화
         // 검색어가 있을 때만 필터링을 수행하고, 없으면 원본 노트를 그대로 사용합니다.
+        const normalizedSearchTerm = state.searchTerm.toLowerCase();
         const filteredNotes = state.searchTerm
             ? sourceNotes.filter(n =>
-                (n.title ?? n.name ?? '').toLowerCase().includes(state.searchTerm.toLowerCase()) || 
-                (n.content ?? '').toLowerCase().includes(state.searchTerm.toLowerCase())
+                (n.title ?? n.name ?? '').toLowerCase().includes(normalizedSearchTerm) || 
+                (n.content ?? '').toLowerCase().includes(normalizedSearchTerm)
               )
             : sourceNotes;
 
@@ -567,7 +577,7 @@ export const renderNotes = () => {
         if (placeholderMessage) noteList.innerHTML = `<div class="placeholder">${placeholderMessage}</div>`;
     } else if (lastNoteList && lastNoteList.items === sortedNotes
         && lastNoteList.folderId === state.activeFolderId && lastNoteList.favorites === state.favorites
-        && !state.searchTerm && !state.renamingItemId && !lastNoteList.renaming) {
+        && lastNoteList.searchTerm === state.searchTerm && !state.renamingItemId && !lastNoteList.renaming) {
         if (lastNoteList.active !== state.activeNoteId) {
             noteList.querySelector('.item-list-entry.active')?.classList.remove(CONSTANTS.CLASSES.ACTIVE);
             if (state.activeNoteId) {
@@ -580,7 +590,7 @@ export const renderNotes = () => {
         renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
         lastNoteList = {
             items: sortedNotes, folderId: state.activeFolderId, active: state.activeNoteId,
-            renaming: state.renamingItemId, favorites: state.favorites
+            renaming: state.renamingItemId, favorites: state.favorites, searchTerm: state.searchTerm
         };
     }
 };
@@ -619,6 +629,7 @@ export const renderEditor = async () => {
 
     if (!activeNote) {
         editorBoundNoteId = null;
+        lastTextStatistics = null;
         editorContainer.style.display = 'none';
         placeholderContainer.style.display = 'flex';
         const placeholderIcon = document.getElementById(CONSTANTS.EDITOR.DOM_IDS.placeholderIcon);
