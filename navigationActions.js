@@ -5,8 +5,8 @@ import { saveSession } from './storage.js';
 import {
     searchInput, showConfirm, sortNotes, showToast
 } from './components.js';
-import { saveCurrentNoteIfChanged, finishPendingRename, toYYYYMMDD } from './itemActions.js';
-import { clearSortedNotesCache, sortTrashNotesForDisplay } from './renderer.js';
+import { saveCurrentNoteIfChanged, finishPendingRename, toYYYYMMDD, getNotesForDate } from './itemActions.js';
+import { clearSortedNotesCache, sortTrashNotesForDisplay, filterNotesBySearch } from './renderer.js';
 
 
 let searchDebounceTimer;
@@ -219,10 +219,7 @@ export const changeActiveFolder = async (newFolderId, options = {}) => {
 
 const getCurrentViewNotes = () => {
     if (state.dateFilter) {
-        const dateStr = toYYYYMMDD(state.dateFilter);
-        return Array.from(state.noteMap.values())
-            .map(e => e.note)
-            .filter(note => toYYYYMMDD(note.createdAt) === dateStr);
+        return getNotesForDate(state.dateFilter);
     }
     const { item: currentFolder } = findFolder(state.activeFolderId);
     return currentFolder?.notes ?? [];
@@ -261,12 +258,7 @@ const handleSearch = (searchTerm) => {
 
     if (searchTerm) {
         const sourceNotes = getCurrentViewNotes();
-        const normalizedSearchTerm = searchTerm.toLowerCase();
-        
-        const filteredNotes = sourceNotes.filter(n =>
-            (n.title ?? n.name ?? '').toLowerCase().includes(normalizedSearchTerm) ||
-            (n.content ?? '').toLowerCase().includes(normalizedSearchTerm)
-        );
+        const filteredNotes = filterNotesBySearch(sourceNotes, searchTerm);
         const selectableFilteredNotes = getSelectableNotes(filteredNotes);
         nextActiveNoteId = firstNoteInDisplayOrder(selectableFilteredNotes, displayFolder);
     } else {

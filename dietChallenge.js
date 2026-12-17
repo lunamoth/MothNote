@@ -2223,7 +2223,8 @@
         // 정리해 삭제·복원·체지방 수정 후 더 이상 계산할 수 없는 과거 차트도 지웁니다.
         Object.values(AppState.charts).forEach(chart => chart.destroy());
         AppState.charts = {};
-        updateMainChart(colors);
+        const filteredChartData = getFilteredData();
+        updateMainChart(colors, filteredChartData);
         updateDayOfWeekChart(colors);
         updateHistogram(colors);
         updateCumulativeChart(colors);
@@ -2253,7 +2254,7 @@
         updateGithubStyleCalendar();
         
         // --- [NEW] v3.0.71 추가 차트 업데이트 호출 ---
-        updateGoalTunnelChart(colors);
+        updateGoalTunnelChart(colors, filteredChartData);
         updateDrawdownChart(colors);
         updateLbmFatAreaChart(colors);
         updateSpeedometerChart(colors);
@@ -5232,7 +5233,7 @@
         
         // 내부 캐시 확인 및 정리
         if (AppState.charts[key]) {
-            AppState.charts[key].destroy();
+            if (AppState.charts[key] !== existingInstance) AppState.charts[key].destroy();
             delete AppState.charts[key];
         }
 
@@ -5240,9 +5241,8 @@
         AppState.charts[key] = new Chart(ctx, config);
     }
 
-    function updateMainChart(colors = DomUtil.getChartColors()) {
+    function updateMainChart(colors = DomUtil.getChartColors(), data = getFilteredData()) {
         const ctx = document.getElementById('mainChart').getContext('2d');
-        const data = getFilteredData();
         const points = data.map(r => ({ x: r.date, y: r.weight }));
         
         const h = AppState.settings.height / 100;
@@ -6410,10 +6410,9 @@
     }
 
     // --- [NEW] 차트 추가: Goal Tunnel ---
-    function updateGoalTunnelChart(colors) {
+    function updateGoalTunnelChart(colors, data = getFilteredData()) {
         if(AppState.records.length === 0) return;
         const ctx = document.getElementById('goalTunnelChart').getContext('2d');
-        const data = getFilteredData();
         if(data.length === 0) return;
         const startRec = data[0];
         const endRec = data[data.length-1];

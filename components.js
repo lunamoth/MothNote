@@ -377,14 +377,17 @@ export const showShortcutModal = () => {
     showAlert({ title: CONSTANTS.MODAL_TITLES.SHORTCUT_GUIDE, message: list, hideConfirmButton: true });
 };
 
+// 동일한 한국어 기본 정렬기를 재사용하여 비교마다 localeCompare 초기화를 피합니다.
+let noteTitleCollator;
+const compareNoteTitles = (a, b) => (noteTitleCollator ??= new Intl.Collator('ko')).compare(a, b);
 export const compareNotes = (a, b, sortOrder) => {
     if (a.isPinned !== b.isPinned) return b.isPinned - a.isPinned;
     switch (sortOrder) {
         case 'createdAt_desc': return b.createdAt - a.createdAt;
         case 'createdAt_asc': return a.createdAt - b.createdAt;
         case 'updatedAt_asc': return a.updatedAt - b.updatedAt;
-        case 'title_asc': return (a.title ?? '').localeCompare(b.title ?? '', 'ko');
-        case 'title_desc': return (b.title ?? '').localeCompare(a.title ?? '', 'ko');
+        case 'title_asc': return compareNoteTitles(a.title ?? '', b.title ?? '');
+        case 'title_desc': return compareNoteTitles(b.title ?? '', a.title ?? '');
         case 'updatedAt_desc': default: return b.updatedAt - a.updatedAt;
     }
 };

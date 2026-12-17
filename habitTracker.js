@@ -983,7 +983,14 @@ document.addEventListener('DOMContentLoaded', () => {
             
             const renderFunction = viewRenderers[this.state.currentView];
             if (renderFunction) {
-                renderFunction.call(this);
+                // 한 화면의 동기 렌더에서만 집계와 생성일을 재사용합니다.
+                // 입력·저장·자정 이후의 호출은 항상 다시 계산합니다.
+                this._renderCalculationCache = { stats: new Map(), createdDates: new Map() };
+                try {
+                    renderFunction.call(this);
+                } finally {
+                    this._renderCalculationCache = null;
+                }
             }
         },
         
@@ -2056,6 +2063,13 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         
         calculateHabitStats(habit) {
+            const cache = this._renderCalculationCache?.stats;
+            if (cache?.has(habit)) return cache.get(habit);
+            const result = this.calculateHabitStatsUncached(habit);
+            cache?.set(habit, result);
+            return result;
+        },
+        calculateHabitStatsUncached(habit) {
             const today = this.normalizeLocalDate(new Date());
             const createdDate = this.getHabitCreatedLocalDate(habit);
             const completedDates = [];
@@ -2187,13 +2201,22 @@ document.addEventListener('DOMContentLoaded', () => {
             return this.parseDateString(this.getDateString(normalized));
         },
         getHabitCreatedLocalDate(habit) {
+            const cache = this._renderCalculationCache?.createdDates;
+            if (cache?.has(habit)) return cache.get(habit);
+            const result = this.getHabitCreatedLocalDateUncached(habit);
+            cache?.set(habit, result);
+            return result;
+        },
+        getHabitCreatedLocalDateUncached(habit) {
             if (habit?.createdDate) return this.parseDateString(habit.createdDate);
             const createdAt = Number(habit?.createdAt);
             if (!Number.isFinite(createdAt)) return null;
             return this.normalizeLocalDate(new Date(createdAt));
         },
         isHabitWithinTrackingRange(habit, date) {
-            const targetDate = this.normalizeLocalDate(date);
+            return this.isNormalizedHabitDateWithinTrackingRange(habit, this.normalizeLocalDate(date));
+        },
+        isNormalizedHabitDateWithinTrackingRange(habit, targetDate) {
             const createdDate = this.getHabitCreatedLocalDate(habit);
             const today = this.normalizeLocalDate(new Date());
             if (!targetDate || !createdDate || !today) return false;
@@ -2203,7 +2226,7 @@ document.addEventListener('DOMContentLoaded', () => {
         isHabitCountableOnDate(habit, date) {
             const targetDate = this.normalizeLocalDate(date);
             return !!targetDate
-                && this.isHabitWithinTrackingRange(habit, targetDate)
+                && this.isNormalizedHabitDateWithinTrackingRange(habit, targetDate)
                 && this.isHabitForDate(habit, targetDate);
         },
         isHabitDateWritable(habit, dateStr) {

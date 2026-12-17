@@ -7,7 +7,7 @@ import {
     itemTemplate, saveStatusIndicator,
     formatDate, sortNotes, showToast
 } from './components.js';
-import { toYYYYMMDD, preserveUnchangedEditorTitle, preserveUnchangedEditorContent } from './itemActions.js';
+import { toYYYYMMDD, getNotesForDate, preserveUnchangedEditorTitle, preserveUnchangedEditorContent } from './itemActions.js';
 import { setSanitizedHtml } from './sanitizer.js';
 // [수정] 정적 임포트를 제거합니다. 이제 동적으로 불러올 것입니다.
 // import { marked } from './marked.esm.js';
@@ -166,6 +166,39 @@ const _updateFolderListItemElement = (li, item, isBeingRenamed) => {
     }
 };
 
+// 탐색에서 검색한 결과를 렌더러도 재사용합니다. 소문자로 변환한 대용량
+// 본문은 보관하지 않고, 일치 여부와 필요한 본문 위치만 현재 검색에 한해 유지합니다.
+let searchCache = null;
+export const filterNotesBySearch = (source, term) => {
+    if (!term) { searchCache = null; return source; }
+    const generation = state._virtualFolderCache;
+    if (searchCache?.source === source && searchCache.term === term && searchCache.generation === generation) {
+        return searchCache.result;
+    }
+    const normalized = term.toLowerCase();
+    const positions = new WeakMap();
+    const result = source.filter(note => {
+        if ((note.title ?? note.name ?? '').toLowerCase().includes(normalized)) return true;
+        const index = (note.content ?? '').toLowerCase().indexOf(normalized);
+        if (index < 0) return false;
+        positions.set(note, index);
+        return true;
+    });
+    searchCache = { source, term, generation, normalized, positions, result };
+    return result;
+};
+const getSnippetSearchIndex = (item, content, term) => {
+    if (!term || !content) return -1;
+    if (searchCache?.term === term && searchCache.generation === state._virtualFolderCache) {
+        if (searchCache.positions.has(item)) return searchCache.positions.get(item);
+        const index = content.toLowerCase().indexOf(searchCache.normalized);
+        // 제목으로만 검색된 노트와 임시로 유지된 편집 노트도 기존과 같은 위치를 사용합니다.
+        searchCache.positions.set(item, index);
+        return index;
+    }
+    return content.toLowerCase().indexOf(term.toLowerCase());
+};
+
 const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     const nameSpan = li.querySelector('.item-name');
     const snippetDiv = li.querySelector('.item-snippet');
@@ -225,7 +258,7 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     let snippetText = '';
     let showSnippet = false;
 
-    const index = term && content ? content.toLowerCase().indexOf(term.toLowerCase()) : -1;
+    const index = getSnippetSearchIndex(item, content, term);
     if (index >= 0) {
         const start = Math.max(0, index - 20);
         const end = Math.min(content.length, index + term.length + 30);
@@ -428,7 +461,7 @@ export const renderFolders = () => {
 };
 
 export let sortedNotesCache = { sourceNotes: null, searchTerm: null, sortOrder: null, result: null };
-export const clearSortedNotesCache = () => { sortedNotesCache.sourceNotes = null; };
+export const clearSortedNotesCache = () => { sortedNotesCache.sourceNotes = null; searchCache = null; };
 
 export const sortTrashNotesForDisplay = (notes) =>
     [...(Array.isArray(notes) ? notes : [])].sort((a, b) => (b?.deletedAt ?? 0) - (a?.deletedAt ?? 0));
@@ -466,11 +499,7 @@ const getPlaceholderMessage = (viewData) => {
 const getActiveViewData = () => {
     if (state.dateFilter) {
         const dateString = formatDateFilterLabel(state.dateFilter);
-        const selectedDate = toYYYYMMDD(state.dateFilter);
-        const sourceNotes = [];
-        for (const { note } of state.noteMap.values()) {
-            if (toYYYYMMDD(note.createdAt) === selectedDate) sourceNotes.push(note);
-        }
+        const sourceNotes = getNotesForDate(state.dateFilter);
         return { name: `📅 ${dateString}`, notes: sourceNotes, isSortable: true, canAddNote: false, isTrashView: false, isDateFilteredView: true };
     }
     const { item: activeFolderData } = findFolder(state.activeFolderId);
@@ -515,13 +544,7 @@ export const renderNotes = () => {
     } else {
         // [버그 수정] 필터링 로직 최적화
         // 검색어가 있을 때만 필터링을 수행하고, 없으면 원본 노트를 그대로 사용합니다.
-        const normalizedSearchTerm = state.searchTerm.toLowerCase();
-        const filteredNotes = state.searchTerm
-            ? sourceNotes.filter(n =>
-                (n.title ?? n.name ?? '').toLowerCase().includes(normalizedSearchTerm) || 
-                (n.content ?? '').toLowerCase().includes(normalizedSearchTerm)
-              )
-            : sourceNotes;
+        const filteredNotes = filterNotesBySearch(sourceNotes, state.searchTerm);
 
         // 휴지통의 원본 배열(state.trash)을 렌더 단계에서 직접 정렬하면
         // 표시만 했는데도 메모리 상태 순서가 바뀝니다. 반드시 복사본만 정렬합니다.

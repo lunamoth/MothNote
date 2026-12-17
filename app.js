@@ -34,6 +34,7 @@ import {
     startRename, handleUserInput, handleEditorBlur, saveCurrentNoteIfChanged, handleToggleFavorite, setCalendarRenderer,
     finishPendingRename,
     toYYYYMMDD,
+    getNotesForDate,
     parseYYYYMMDDLocal,
     updateNoteCreationDates,
     forceResolvePendingRename,
@@ -695,7 +696,6 @@ class Dashboard {
         const refreshVisibleWeather = () => {
             if (!document.hidden && this.internalState.clockPanelVisible) void this.fetchWeather();
         };
-        this._setupVisibilityObserver(refreshVisibleWeather);
         let weatherRefreshTimer = null;
         const startWeatherRefreshTimer = () => {
             if (weatherRefreshTimer === null) {
@@ -706,9 +706,15 @@ class Dashboard {
             if (weatherRefreshTimer !== null) clearInterval(weatherRefreshTimer);
             weatherRefreshTimer = null;
         };
-        // 숨겨진 새 탭에서는 표시할 위젯의 반복 작업을 멈추고, 복귀 즉시 최신 값을 반영합니다.
+        const syncWeatherRefreshTimer = () => {
+            if (document.hidden || !this.internalState.clockPanelVisible) stopWeatherRefreshTimer();
+            else startWeatherRefreshTimer();
+        };
+        this._setupVisibilityObserver(refreshVisibleWeather, syncWeatherRefreshTimer);
+        // 숨겨진 탭뿐 아니라 젠 모드에서 가려진 패널도 반복 타이머를 중지합니다.
+        // 복귀하면 즉시 날씨를 확인하고 기존 주기를 재개합니다.
         const syncVisibility = () => {
-            if (document.hidden) {
+            if (document.hidden || !this.internalState.clockPanelVisible) {
                 stopWeatherRefreshTimer();
                 this._stopClocks();
                 return;
@@ -896,12 +902,13 @@ class Dashboard {
         }
     }
     
-    _setupVisibilityObserver(refreshVisibleWeather) {
+    _setupVisibilityObserver(refreshVisibleWeather, syncWeatherRefreshTimer) {
         if (!this.dom.panel || typeof IntersectionObserver !== 'function') return;
         this.observer = new IntersectionObserver(entries => {
             for (const entry of entries) {
                 const wasVisible = this.internalState.clockPanelVisible;
                 this.internalState.clockPanelVisible = entry.isIntersecting;
+                syncWeatherRefreshTimer();
                 if (entry.isIntersecting) {
                     this._startClocks();
                     // 백그라운드나 젠 모드에서 가려졌던 패널을 열면 다음 주기를 기다리지 않습니다.
@@ -1346,9 +1353,7 @@ class Dashboard {
             } else {
                 if (searchInput) searchInput.value = '';
                 this.internalState.currentDate = newFilterDate;
-                const notesOnDate = Array.from(state.noteMap.values())
-                    .map(e => e.note)
-                    .filter(n => toYYYYMMDD(n.createdAt) === requestedDate);
+                const notesOnDate = getNotesForDate(newFilterDate);
                 const sortedNotes = sortNotes(notesOnDate, state.noteSortOrder);
                 // 날짜 필터 자체는 dateFilter가 결정하되, 세션에는 유효한 기반 폴더를 남깁니다.
                 // activeFolderId가 null인 채 새로고침되면 전체 노트 화면에서 선택 노트를

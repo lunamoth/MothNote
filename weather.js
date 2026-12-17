@@ -2500,7 +2500,7 @@
         DOM.weatherEffectsCanvas.height = window.innerHeight;
     }
 
-    function Particle(effectType) {
+    function Particle(effectType, colors) {
         this.type = effectType;
         this.x = Math.random() * DOM.weatherEffectsCanvas.width;
         if (effectType === 'snow') {
@@ -2515,13 +2515,22 @@
             this.speedY = Math.random() * 10 + 10;
             this.opacity = Math.random() * 0.3 + 0.2;
         }
-        this.setColor();
+        this.setColor(colors);
     }
-    Particle.prototype.setColor = function() { const style = getComputedStyle(document.documentElement); if (this.type === 'snow') this.color = style.getPropertyValue('--snow-color').trim(); else if (this.type === 'rain') this.color = style.getPropertyValue('--rain-color').trim(); };
+    function getParticleColors() {
+        const style = getComputedStyle(document.documentElement);
+        return { snow: style.getPropertyValue('--snow-color').trim(), rain: style.getPropertyValue('--rain-color').trim() };
+    }
+    Particle.prototype.setColor = function(colors) { if (this.type === 'snow' || this.type === 'rain') this.color = colors[this.type]; };
     Particle.prototype.draw = function() { weatherEffectsCtx.beginPath(); weatherEffectsCtx.globalAlpha = this.opacity; if (this.type === 'snow') { weatherEffectsCtx.fillStyle = this.color; weatherEffectsCtx.arc(this.x, this.y, this.radius, 0, Math.PI * 2); weatherEffectsCtx.fill(); } else if (this.type === 'rain') { weatherEffectsCtx.strokeStyle = this.color; weatherEffectsCtx.lineWidth = 1.5; weatherEffectsCtx.moveTo(this.x, this.y); weatherEffectsCtx.lineTo(this.x, this.y + this.length); weatherEffectsCtx.stroke(); } weatherEffectsCtx.globalAlpha = 1; };
     Particle.prototype.update = function() { this.y += this.speedY; const canvas = DOM.weatherEffectsCanvas; if (this.type === 'snow') { this.x += this.speedX; if (this.y > canvas.height + this.radius) { this.y = -this.radius; this.x = Math.random() * canvas.width; } if (this.x > canvas.width + this.radius || this.x < -this.radius) { this.x = Math.random() * canvas.width; this.y = -this.radius; } } else if (this.type === 'rain') { if (this.y > canvas.height) { this.y = Math.random() * -50; this.x = Math.random() * canvas.width; } } };
-    function updateAllParticleColors() { _appState.weatherEffect.particles.forEach(p => p.setColor()); }
-    function createParticles(effectType) { const effect = _appState.weatherEffect; effect.particles = []; let numParticles; const canvasArea = DOM.weatherEffectsCanvas.width * DOM.weatherEffectsCanvas.height; if (effectType === 'snow') numParticles = Math.floor(canvasArea / CONFIG.PARTICLE_DENSITY_SNOW_DIVISOR); else if (effectType === 'rain' || effectType === 'rain_snow') numParticles = Math.floor(canvasArea / CONFIG.PARTICLE_DENSITY_RAIN_DIVISOR); else return; numParticles = Math.min(numParticles, CONFIG.MAX_PARTICLES); for (let i = 0; i < numParticles; i++) { let particleType = (effectType === 'rain_snow') ? (Math.random() > 0.5 ? 'rain' : 'snow') : effectType; effect.particles.push(new Particle(particleType)); } }
+    function updateAllParticleColors() {
+        const particles = _appState.weatherEffect.particles;
+        if (!particles.length) return;
+        const colors = getParticleColors();
+        particles.forEach(p => p.setColor(colors));
+    }
+    function createParticles(effectType) { const effect = _appState.weatherEffect; effect.particles = []; let numParticles; const canvasArea = DOM.weatherEffectsCanvas.width * DOM.weatherEffectsCanvas.height; if (effectType === 'snow') numParticles = Math.floor(canvasArea / CONFIG.PARTICLE_DENSITY_SNOW_DIVISOR); else if (effectType === 'rain' || effectType === 'rain_snow') numParticles = Math.floor(canvasArea / CONFIG.PARTICLE_DENSITY_RAIN_DIVISOR); else return; numParticles = Math.min(numParticles, CONFIG.MAX_PARTICLES); if (!numParticles) return; const colors = getParticleColors(); for (let i = 0; i < numParticles; i++) { let particleType = (effectType === 'rain_snow') ? (Math.random() > 0.5 ? 'rain' : 'snow') : effectType; effect.particles.push(new Particle(particleType, colors)); } }
     function pauseWeatherEffect() {
         const effect = _appState.weatherEffect;
         if (effect.animationFrameId !== null) cancelAnimationFrame(effect.animationFrameId);

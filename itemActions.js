@@ -97,6 +97,23 @@ export const toYYYYMMDD = (dateInput) => {
     return `${y}-${m}-${d}`;
 };
 
+// 날짜 필터와 검색이 같은 파생 배열을 공유하도록 한 날짜만 보관합니다.
+// buildNoteMap() 및 데이터 변경 시 교체되는 세대 토큰과 시간대를 함께 확인합니다.
+const dateViewCache = new WeakMap();
+export const getNotesForDate = dateInput => {
+    const date = toYYYYMMDD(dateInput);
+    const generation = state._virtualFolderCache;
+    const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    const cached = dateViewCache.get(generation);
+    if (cached?.date === date && cached.zone === zone) return cached.notes;
+    const notes = [];
+    for (const { note } of state.noteMap.values()) {
+        if (toYYYYMMDD(note.createdAt) === date) notes.push(note);
+    }
+    dateViewCache.set(generation, { date, zone, notes });
+    return notes;
+};
+
 export const updateNoteCreationDates = () => {
     state.noteCreationDates.clear();
     for (const { note } of state.noteMap.values()) {
