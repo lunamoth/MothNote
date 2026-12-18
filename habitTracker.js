@@ -985,7 +985,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (renderFunction) {
                 // 한 화면의 동기 렌더에서만 집계와 생성일을 재사용합니다.
                 // 입력·저장·자정 이후의 호출은 항상 다시 계산합니다.
-                this._renderCalculationCache = { stats: new Map(), createdDates: new Map() };
+                this._renderCalculationCache = { stats: new Map(), createdDates: new Map(), today: this.normalizeLocalDate(new Date()) };
                 try {
                     renderFunction.call(this);
                 } finally {
@@ -2146,13 +2146,15 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         getMissedCount(habit, startDate = null, endDate = null) {
-            const validLogDates = Object.keys(habit.logs)
-                .filter(dateStr => {
-                    const parsedDate = this.parseDateString(dateStr);
-                    return !Number.isNaN(parsedDate.getTime())
-                        && this.getDateString(parsedDate) === dateStr
-                        && this.isHabitWithinTrackingRange(habit, parsedDate);
-                });
+            const validLogDates = [];
+            for (const dateStr of Object.keys(habit.logs)) {
+                const parsedDate = this.parseDateString(dateStr);
+                if (!Number.isNaN(parsedDate.getTime())
+                    && this.getDateString(parsedDate) === dateStr
+                    && this.isNormalizedHabitDateWithinTrackingRange(habit, parsedDate)) {
+                    validLogDates.push([dateStr, parsedDate]);
+                }
+            }
             if (validLogDates.length === 0 && !startDate) return 0;
 
             let firstDate = startDate
@@ -2173,10 +2175,10 @@ document.addEventListener('DOMContentLoaded', () => {
             const possible = this.getHabitOpportunityCountsByWeekday(habit, firstDate, lastDate)
                 .reduce((total, count) => total + count, 0);
             let completed = 0;
-            for (const dateStr of validLogDates) {
-                const logDate = this.parseDateString(dateStr);
+            for (const [dateStr, logDate] of validLogDates) {
                 if (logDate < firstDate || logDate > lastDate) continue;
-                if (this.isHabitCountableOnDate(habit, logDate)
+                if (this.isNormalizedHabitDateWithinTrackingRange(habit, logDate)
+                    && this.isHabitForDate(habit, logDate)
                     && this.isHabitCompletedOn(habit, dateStr)) {
                     completed++;
                 }
@@ -2218,7 +2220,7 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         isNormalizedHabitDateWithinTrackingRange(habit, targetDate) {
             const createdDate = this.getHabitCreatedLocalDate(habit);
-            const today = this.normalizeLocalDate(new Date());
+            const today = this._renderCalculationCache?.today ?? this.normalizeLocalDate(new Date());
             if (!targetDate || !createdDate || !today) return false;
             return targetDate >= createdDate
                 && targetDate <= today;
@@ -2375,7 +2377,7 @@ document.addEventListener('DOMContentLoaded', () => {
             let firstDate = this.normalizeLocalDate(startDate);
             let lastDate = this.normalizeLocalDate(endDate);
             const createdDate = this.getHabitCreatedLocalDate(habit);
-            const today = this.normalizeLocalDate(new Date());
+            const today = this._renderCalculationCache?.today ?? this.normalizeLocalDate(new Date());
 
             if (!firstDate || !lastDate || !createdDate || !today) return counts;
             if (firstDate < createdDate) firstDate = new Date(createdDate);

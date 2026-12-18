@@ -4168,7 +4168,15 @@
      const weekday=d=>weekdays[(dayObj(d).getUTCDay())];
      const dayText=d=>Number(d.slice(5,7))+'월 '+Number(d.slice(8,10))+'일 ('+weekday(d)+')';
      let localClock=new Intl.DateTimeFormat('sv-SE',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
-     const nowLocal=()=>localClock.format(new Date()).replace(' ','T');
+     let formattedMinute=null,formattedClock=null,formattedLocalTime='';
+     const nowLocal=()=>{
+      const now=Date.now(),minute=Math.floor(now/60000);
+      if(formattedMinute!==minute||formattedClock!==localClock){
+       formattedLocalTime=localClock.format(now).replace(' ','T');
+       formattedMinute=minute;formattedClock=localClock;
+      }
+      return formattedLocalTime;
+     };
      const todayLocal=()=>nowLocal().slice(0,10);
      const stamp=ms=>new Intl.DateTimeFormat('ko-KR',{timeZone:zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(ms));
      const esc=s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -4209,15 +4217,19 @@
       if(!data.hourly.time.every(t=>typeof t==='string'&&/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(t)&&validDate(dateOf(t))))throw Error('시간 형식이 올바르지 않습니다.');
       return data;
      }
+     // 예보 응답마다 한 번만 날짜별 시간 인덱스를 만들고, 필요한 날짜의 표시 행만 구성합니다.
+     let hourIndicesByDate=new Map(),hourRowsByDate=new Map();
      function hoursFor(date){
+      if(hourRowsByDate.has(date))return hourRowsByDate.get(date);
       const h=state.data.hourly;
-      return h.time.reduce((list,t,i)=>{
-       if(dateOf(t)!==date)return list;
-       const item={t,index:i,hour:hourOf(t)};
+      const list=(hourIndicesByDate.get(date)||[]).map(i=>{
+       const t=h.time[i],item={t,index:i,hour:hourOf(t)};
        for(const k of HOURLY)item[k]=finite(h[k]?.[i])?h[k][i]:null;
        item.previous_temperature_2m=state.temperatureByTime.get(previousTime(t))??null;
-       list.push(item);return list;
-      },[]);
+       return item;
+      });
+      hourRowsByDate.set(date,list);
+      return list;
      }
      // The API hourly precipitation at t covers (t-1h,t]. For the
      // 3-hour display, total the three consecutive hourly amounts ending at t.
@@ -4298,7 +4310,13 @@
       zone=data.timezone;localClock=formatter;
       $('locationInfo').textContent='설정 위치 기준 · 10일 예보 · 현지 시간대 '+zone;
       state.data=data;state.fetchedAt=at;state.days=days;
-      state.temperatureByTime=new Map(data.hourly.time.map((t,i)=>[t,finite(data.hourly.temperature_2m?.[i])?data.hourly.temperature_2m[i]:null]));
+      state.temperatureByTime=new Map();hourIndicesByDate=new Map();hourRowsByDate=new Map();
+      hourly.time.forEach((t,i)=>{
+       state.temperatureByTime.set(t,finite(hourly.temperature_2m?.[i])?hourly.temperature_2m[i]:null);
+       const d=dateOf(t);let indices=hourIndicesByDate.get(d);
+       if(!indices)hourIndicesByDate.set(d,indices=[]);
+       indices.push(i);
+      });
       const reset=!state.days.includes(state.date);
       if(reset)state.date=state.days[0];if(state.date===state.days.at(-1))state.span=1;
       renderDaily();renderDetails({reset});requestAnimationFrame(updateDailyScroll);
@@ -4521,8 +4539,9 @@
        {key:'apparent_temperature',value:b,point:by,above:!aAbove,color:'var(--chart-feels-label)',size:20,weight:750,kind:'feels'},
        {key:'previous_temperature_2m',value:c,point:cy,above:true,color:'var(--chart-previous-label)',size:16,weight:700,kind:'previous'}
       ].filter(entry=>finite(entry.value));
+      const metricsBySpec=new Map(specs.map(e=>[e,graphLabelMetrics(e)]));
       const bounds=(e,xx,baseline)=>{
-       const m=graphLabelMetrics(e);
+       const m=metricsBySpec.get(e);
        return {left:xx-m.half,right:xx+m.half,top:baseline-m.ascent,bottom:baseline+m.descent};
       };
       const overlaps=(a,b)=>a.left<b.right+2&&a.right>b.left-2&&a.top<b.bottom+2&&a.bottom>b.top-2;
@@ -4554,14 +4573,16 @@
         for(const shift of [0,14,-14,23,-23,32,-32]){
          const xx=cx+shift,baseline=e.point+offset,box=bounds(e,xx,baseline);
          if(box.left<edges[i]+3||box.right>edges[i+1]-3||box.top<3||box.bottom>H-3)continue;
-         const pointHits=pointBoxes.filter(p=>overlaps(box,p)).length,lineHits=segments.filter(seg=>lineOverlap(box,seg)).length;
+         let pointHits=0,lineHits=0;
+         for(const p of pointBoxes)if(overlaps(box,p))pointHits++;
+         for(const seg of segments)if(lineOverlap(box,seg))lineHits++;
          const shiftCost=Math.abs(shift),distance=Math.abs(offset),needsLeader=shiftCost>14||distance>(e.kind==='previous'?29:37);
          const score=(Math.abs(offset-preferred)*.45+distance*.6+shiftCost*1.1)*priority+lineHits*48+(needsLeader?8:0);
          options.push({xx,baseline,box,pointHits,lineHits,score,e});
         }
        }
        if(!options.length){
-        const m=graphLabelMetrics(e);
+        const m=metricsBySpec.get(e);
         const baseline=Math.max(m.ascent+3,Math.min(H-m.descent-3,e.point+preferred)),box=bounds(e,cx,baseline);
         options.push({xx:cx,baseline,box,pointHits:pointBoxes.filter(p=>overlaps(box,p)).length,lineHits:segments.filter(seg=>lineOverlap(box,seg)).length,score:1000,e});
        }
@@ -4577,8 +4598,10 @@
         for(const option of optionSets[k]){
          let hits=0;
          for(const p of positions)if(overlaps(option.box,p.box))hits++;
-         const candidate={labelHits:hits,pointHits:option.pointHits,score:option.score,option};
-         if(rankLess(candidate,best))best=candidate;
+         // 패배한 후보의 임시 객체를 만들지 않습니다. 동점은 기존 순서를 보존합니다.
+         if(!best||hits<best.labelHits||(hits===best.labelHits&&(option.pointHits<best.pointHits||(option.pointHits===best.pointHits&&option.score<best.score)))){
+          best={labelHits:hits,pointHits:option.pointHits,score:option.score,option};
+         }
         }
         positions.push(best.option);
         labelHits+=best.labelHits;pointHits+=best.pointHits;score+=best.score;

@@ -1376,9 +1376,7 @@ class Dashboard {
             const target = getClosestElement(e.target, '.date-cell.has-notes');
             if (!target) return;
 
-            const notesOnDate = Array.from(state.noteMap.values())
-                .map(e => e.note)
-                .filter(n => toYYYYMMDD(n.createdAt) === target.dataset.date)
+            const notesOnDate = getNotesForDate(target.dataset.date)
                 .map(n => n.title || '📝 제목 없음');
 
             if (notesOnDate.length > 0) {

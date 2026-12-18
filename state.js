@@ -194,11 +194,13 @@ export const buildNoteMap = () => {
         return;
     }
 
-    for (const folder of state.folders) {
+    for (let folderIndex = 0; folderIndex < state.folders.length; folderIndex++) {
+        const folder = state.folders[folderIndex];
         if (!folder || !folder.id || !Array.isArray(folder.notes)) continue;
-        for (const note of folder.notes) {
+        for (let noteIndex = 0; noteIndex < folder.notes.length; noteIndex++) {
+            const note = folder.notes[noteIndex];
             if (!note || !note.id) continue;
-            state.noteMap.set(note.id, { note, folderId: folder.id });
+            state.noteMap.set(note.id, { note, folderId: folder.id, folderIndex, noteIndex });
             mappedNoteCount += 1;
         }
     }
@@ -238,10 +240,14 @@ const _findNoteInState = (id) => {
     const entry = state.noteMap.get(id);
     if (!entry) return { item: null, folder: null, index: -1 };
     
-    const { item: folder } = _findFolderInState(entry.folderId);
+    // 정규화된 데이터의 위치 인덱스를 재사용하고, 위치가 바뀌었으면 기존 탐색으로 복귀합니다.
+    const indexedFolder = state.folders[entry.folderIndex];
+    const folder = indexedFolder?.id === entry.folderId
+        ? indexedFolder : _findFolderInState(entry.folderId).item;
     if (!folder) return { item: null, folder: null, index: -1 };
-    
-    const index = folder.notes.findIndex(n => n.id === id);
+
+    const index = folder.notes[entry.noteIndex]?.id === id
+        ? entry.noteIndex : folder.notes.findIndex(n => n.id === id);
     return { item: entry.note, folder, index };
 };
 
