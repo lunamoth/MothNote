@@ -4219,6 +4219,8 @@
      }
      // 예보 응답마다 한 번만 날짜별 시간 인덱스를 만들고, 필요한 날짜의 표시 행만 구성합니다.
      let hourIndicesByDate=new Map(),hourRowsByDate=new Map();
+     let hoverColumns=null;
+     const edgesByChart=new WeakMap();
      function hoursFor(date){
       if(hourRowsByDate.has(date))return hourRowsByDate.get(date);
       const h=state.data.hourly;
@@ -4351,7 +4353,7 @@
         if(state.data&&state.days[0]<todayLocal()){try{applyData(state.data,state.fetchedAt)}catch{state.data=null}}
         if(!state.data){try{const c=JSON.parse(localStorage.getItem(CACHE)||'null');if(c&&c.lat===LAT&&c.lon===LON&&finite(c.at)&&c.at>0&&c.at<=Date.now()&&c.data){applyData(c.data,c.at)}}catch{}}
         if(state.data&&state.days.length){showStatus('warn','저장 예보 · '+stamp(state.fetchedAt)+' (현지 시각)');notice('최신 예보를 불러오지 못했습니다. 마지막으로 받은 예보를 표시합니다. 표시된 업데이트 시각을 확인해 주세요.');}
-        else{state.data=null;state.days=[];state.date=null;state.availableHours=[];hideReadingBar();$('timeNavigator').hidden=true;$('daily').innerHTML='<div class="empty"><b>날씨 데이터를 불러올 수 없습니다.</b><span>인터넷 연결을 확인한 후 새로고침해 주세요.</span></div>';$('details').innerHTML='<div class="empty"><b>표시할 시간별 예보가 없습니다.</b><span>Open-Meteo 연결이 필요합니다.</span></div>';$('inspect').classList.add('hidden');showStatus('error','예보 연결 실패');notice('Open-Meteo에 연결하지 못했습니다. 브라우저의 네트워크 연결 또는 차단 설정을 확인해 주세요.');}
+        else{state.data=null;state.days=[];state.date=null;state.availableHours=[];hoverColumns=null;hideReadingBar();$('timeNavigator').hidden=true;$('daily').innerHTML='<div class="empty"><b>날씨 데이터를 불러올 수 없습니다.</b><span>인터넷 연결을 확인한 후 새로고침해 주세요.</span></div>';$('details').innerHTML='<div class="empty"><b>표시할 시간별 예보가 없습니다.</b><span>Open-Meteo 연결이 필요합니다.</span></div>';$('inspect').classList.add('hidden');showStatus('error','예보 연결 실패');notice('Open-Meteo에 연결하지 못했습니다. 브라우저의 네트워크 연결 또는 차단 설정을 확인해 주세요.');}
        }finally{clearTimeout(timer);state.busy=false;$('retry').disabled=false;updateControls()}
      }
      function renderDaily(){
@@ -4709,6 +4711,7 @@
      function renderDetails({reset=false}={}){
       if(!state.data||!state.date)return;
       const i=state.days.indexOf(state.date),dates=state.days.slice(i,i+state.span),hours=dates.flatMap(d=>hoursFor(d).filter(h=>h.hour%state.step===0).map(h=>withPrecipitationWindow(h,state.step)));
+      hoverColumns=null;
       state.availableHours=hours;state.hovered=null;const sample=currentSample(hours);$('previousKey').hidden=state.view==='table';
       if(!hours.length){hideReadingBar();$('timeNavigator').hidden=true;$('details').innerHTML='<div class="empty"><b>선택한 날짜의 예보가 없습니다.</b></div>';$('inspect').classList.add('hidden');updateControls();return}
       const old=$('timeline')?.scrollLeft||0;
@@ -4767,7 +4770,7 @@
       if(!mainGrid){hideReadingBar();return}
       bar.style.left=wr.left+'px';bar.style.width=wr.width+'px';
       bar.style.setProperty('--reading-label',lr.width+'px');
-      const measured=measureTimeline(mainGrid);
+      const measured=measureTimeline(mainGrid,mainGrid,false);
       grid.style.width=mainGrid.getBoundingClientRect().width+'px';
       grid.style.gridTemplateColumns=measured?measured.edges.slice(1).map((end,i)=>(end-measured.edges[i])+'px').join(' '):'repeat('+state.availableHours.length+',minmax(0,1fr))';
       bar.hidden=false;
@@ -4779,11 +4782,27 @@
      $('readingGrid').addEventListener('click',e=>{const b=e.target.closest('[data-reading-time]');if(b)selectedHour(state.availableHours.find(h=>h.t===b.dataset.readingTime))});
      $('readingGrid').addEventListener('keydown',e=>{const b=e.target.closest('[data-reading-time]');if(!b||!['ArrowLeft','ArrowRight'].includes(e.key))return;e.preventDefault();const i=state.availableHours.findIndex(h=>h.t===b.dataset.readingTime),h=state.availableHours[i+(e.key==='ArrowRight'?1:-1)];if(h){selectedHour(h);$('readingGrid').querySelector('[data-reading-time="'+h.t+'"]')?.focus()}});
      window.addEventListener('scroll',scheduleReadingBar,{passive:true});
+     // 표가 교체될 때 색인을 비우고, 첫 포인터 이동 때만 시간별 셀을 모읍니다.
+     // 같은 시각이 두 번 나타나는 날에는 해당 시각의 모든 열을 함께 강조합니다.
+     function toggleHoveredCells(time,on){
+      if(!time)return;
+      if(!hoverColumns){
+       hoverColumns=new Map();
+       const add=(time,node,cls)=>{
+        let cells=hoverColumns.get(time);
+        if(!cells)hoverColumns.set(time,cells=[]);
+        cells.push({node,cls});
+       };
+       $('readingGrid').querySelectorAll('[data-reading-time]').forEach(b=>add(b.dataset.readingTime,b,'reading-hovered'));
+       $('details').querySelectorAll('[data-hour],[data-column-time]').forEach(c=>add(c.dataset.hour||c.dataset.columnTime,c,'is-hovered'));
+      }
+      for(const {node,cls} of hoverColumns.get(time)||[])node.classList.toggle(cls,on);
+     }
      function applyHoveredColumn(t,force=false){
       if(!force&&state.hovered===t)return;
+      if(state.hovered!==t)toggleHoveredCells(state.hovered,false);
       state.hovered=t;
-      $('readingGrid').querySelectorAll('[data-reading-time]').forEach(b=>b.classList.toggle('reading-hovered',!!t&&b.dataset.readingTime===t));
-      $('details').querySelectorAll('[data-hour],[data-column-time]').forEach(c=>c.classList.toggle('is-hovered',!!t&&(c.dataset.hour||c.dataset.columnTime)===t));
+      toggleHoveredCells(t,true);
       const area=$('details').querySelector('.chart-area'),rect=area?.querySelector('.hover-graph-column');
       if(rect){
        const i=state.availableHours.findIndex(h=>h.t===t&&t!==state.inspected);
@@ -4795,9 +4814,14 @@
       }
      }
      function chartEdges(svg){
+      // 크기·간격 변경 시 새 SVG가 생성되므로 이전 좌표가 재사용되지 않습니다.
+      const cached=edgesByChart.get(svg);
+      if(cached)return cached;
       const n=state.availableHours.length,W=svg.viewBox.baseVal.width;
       const edges=(svg.getAttribute('data-column-edges')||'').split(',').map(Number);
-      return edges.length===n+1&&edges.every(finite)?edges:Array.from({length:n+1},(_,i)=>W*i/Math.max(1,n));
+      const result=edges.length===n+1&&edges.every(finite)?edges:Array.from({length:n+1},(_,i)=>W*i/Math.max(1,n));
+      edgesByChart.set(svg,result);
+      return result;
      }
      function chartColumnIndex(area,clientX){
       const svg=area.querySelector('svg');if(!svg)return -1;
@@ -4905,7 +4929,7 @@
      }
      // Read actual fractional CSS-grid positions rather than dividing a rounded width.
      // This also captures the browser's used border widths at the current zoom.
-     function measureTimeline(grid,origin=grid){
+     function measureTimeline(grid,origin=grid,includeRules=true){
       if(!grid)return null;
       const cells=[...grid.querySelectorAll('.time-cell')];
       if(cells.length!==state.availableHours.length||!cells.length)return null;
@@ -4913,6 +4937,8 @@
       const rects=cells.map(c=>c.getBoundingClientRect());
       const edges=[rects[0].left-r.left,...rects.map(q=>q.right-r.left)];
       if(edges.some((edge,i)=>!finite(edge)||(i>0&&edge<=edges[i-1])))return null;
+      // 고정 머리글의 스크롤 동기화에는 열 경계만 필요합니다.
+      if(!includeRules)return {edges};
       return {edges,ruleWidths:cells.map(c=>parseFloat(getComputedStyle(c).borderRightWidth))};
      }
      function resizeChart(){

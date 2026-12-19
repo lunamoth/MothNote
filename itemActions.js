@@ -12,7 +12,7 @@ import { storageGet, storageSet, verifyAndSanitizeLoadedData, saveSession } from
 import { withAppStateWriteLock } from './storageLock.js';
 import {
     noteList, folderList, noteTitleInput, noteContentTextarea, searchInput,
-    showConfirm, showPrompt, showToast, sortNotes, showAlert, showFolderSelectPrompt,
+    showConfirm, showPrompt, showToast, firstSortedNoteId, showAlert, showFolderSelectPrompt,
     editorContainer,
     addNoteBtn,
     formatDate,
@@ -577,9 +577,9 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                     // 조용히 대체하면 다음 작업이 손상 원본을 덮어써 복구 기회를 없앱니다.
                     // 로드와 동일한 검사를 통과한 데이터만 트랜잭션 기준으로 사용하고,
                     // 복구 불가능한 구조는 저장 전에 중단하여 원본을 그대로 보존합니다.
-                    const verification = verifyAndSanitizeLoadedData(
-                        JSON.parse(JSON.stringify(storedResult.appState))
-                    );
+                    // storageGet이 이번 요청에 반환한 독립 사본만 정제합니다.
+                    // 저장 성공 전까지 화면의 원본과 영구 저장소는 갱신하지 않습니다.
+                    const verification = verifyAndSanitizeLoadedData(storedResult.appState);
                     if (verification.isTopLevelInvalid) {
                         throw new Error('저장된 노트 데이터 구조가 손상되어 작업을 중단했습니다. 원본 데이터는 변경하지 않았습니다.');
                     }
@@ -597,8 +597,7 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                             ...sessionLastActiveSnapshot
                         }
                     };
-                    // verifiedStoredData는 위 JSON 복제로 저장소/메모리 상태와 이미 분리되어 있습니다.
-                    // 대용량 노트를 자동 저장할 때 전체 데이터를 한 번 더 복제하지 않도록 표시합니다.
+                    // 저장소 키가 없어 메모리 데이터를 사용한 경우에만 별도 복제가 필요합니다.
                     baseDataIsDetachedFromLiveState = true;
                 }
 
@@ -618,22 +617,19 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
 
                 resultPayload = payload ?? null;
                 newData.lastSavedTimestamp = Date.now();
-                canonicalizeDataBeforeSave(newData);
+                const cleanSessionMap = canonicalizeDataBeforeSave(newData);
 
                 await storageSet({ appState: newData });
 
                 // 저장 I/O를 기다리는 동안 발생한 노트 이동은 세션 상태에만 있을 수 있습니다.
                 // 트랜잭션 자체가 삭제/복원한 참조는 유지하되, 실제로 달라진 세션 키만 병합한 뒤
                 // 현재 데이터에 존재하지 않는 참조는 다시 제거합니다.
-                const stateDataForSessionMap = {
-                    ...newData,
-                    lastActiveNotePerFolder: mergeConcurrentLastActiveChanges(
-                        newData.lastActiveNotePerFolder,
-                        sessionLastActiveSnapshot,
-                        state.lastActiveNotePerFolder
-                    )
-                };
-                pruneLastActiveNoteMapForData(stateDataForSessionMap);
+                // 저장 중 바뀐 세션을 다시 검사하되, 이 트랜잭션의 저장본으로 만든 색인을 재사용합니다.
+                const lastActiveNotePerFolder = cleanSessionMap(mergeConcurrentLastActiveChanges(
+                    newData.lastActiveNotePerFolder,
+                    sessionLastActiveSnapshot,
+                    state.lastActiveNotePerFolder
+                ));
 
                 // 삭제·이동이 저장되는 동안 선택한 화면을 과거의 대체 선택으로 덮지 않습니다.
                 // 삭제된 폴더는 휴지통에도 같은 ID로 남으므로 실제 활성 폴더 목록에서 확인합니다.
@@ -647,8 +643,8 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                 if (folderId && !Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(folder => folder.id === folderId)
                     && !newData.folders.some(folder => folder.id === folderId)) {
                     nextView.activeFolderId = CONSTANTS.VIRTUAL_FOLDERS.ALL.id;
-                    nextView.activeNoteId = stateDataForSessionMap.lastActiveNotePerFolder[nextView.activeFolderId]
-                        ?? sortNotes(newData.folders.flatMap(folder => folder.notes), state.noteSortOrder)[0]?.id ?? null;
+                    nextView.activeNoteId = lastActiveNotePerFolder[nextView.activeFolderId]
+                        ?? firstSortedNoteId(newData.folders.flatMap(folder => folder.notes), state.noteSortOrder);
                 }
                 if (nextView.activeFolderId && nextView.activeFolderId !== state.activeFolderId) {
                     Object.assign(nextView, { searchTerm: '', preSearchActiveNoteId: null, dateFilter: null });
@@ -662,8 +658,7 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                     trash: newData.trash,
                     favorites: new Set(newData.favorites || []),
                     lastSavedTimestamp: newData.lastSavedTimestamp,
-                    lastActiveNotePerFolder: stateDataForSessionMap.lastActiveNotePerFolder || {},
-                    totalNoteCount: newData.folders.reduce((sum, folder) => sum + (Array.isArray(folder.notes) ? folder.notes.length : 0), 0)
+                    lastActiveNotePerFolder
                 });
                 updateNoteCreationDates();
                 // 저장은 이미 영구 반영됐으므로, 부가 캘린더 갱신 실패가 트랜잭션
@@ -731,11 +726,9 @@ const normalizeTimestampForStorage = (value, fallback) => {
     return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : fallback;
 };
 
-const pruneLastActiveNoteMapForData = (data) => {
+const createSessionMapCleaner = (data) => {
     const folders = Array.isArray(data.folders) ? data.folders : [];
     const trash = Array.isArray(data.trash) ? data.trash : [];
-    const favorites = new Set(Array.isArray(data.favorites) ? data.favorites.map(String) : []);
-
     const noteIdsByFolder = new Map();
     const activeNoteIds = new Set();
 
@@ -750,6 +743,9 @@ const pruneLastActiveNoteMapForData = (data) => {
         });
         noteIdsByFolder.set(String(folder.id), noteIds);
     });
+
+    const favorites = new Set(data.favorites.map(String).filter(id => activeNoteIds.has(id)));
+    data.favorites = Array.from(favorites);
 
     const trashNoteIds = new Set();
     trash.forEach(item => {
@@ -784,21 +780,17 @@ const pruneLastActiveNoteMapForData = (data) => {
         return false;
     };
 
-    const cleaned = {};
-    Object.entries(data.lastActiveNotePerFolder || {}).forEach(([folderId, noteId]) => {
-        const normalizedFolderId = String(folderId);
-        const normalizedNoteId = String(noteId);
-        if (isValidPair(normalizedFolderId, normalizedNoteId)) {
-            cleaned[normalizedFolderId] = normalizedNoteId;
+    return (sessionMap) => {
+        const cleaned = {};
+        for (const [folderId, noteId] of Object.entries(sessionMap || {})) {
+            const normalizedNoteId = String(noteId);
+            if (isValidPair(folderId, normalizedNoteId)) cleaned[folderId] = normalizedNoteId;
         }
-    });
-
-    data.lastActiveNotePerFolder = cleaned;
+        return cleaned;
+    };
 };
 
 const canonicalizeDataBeforeSave = (data) => {
-    if (!data || typeof data !== 'object') return data;
-
     const now = Date.now();
     data.folders = Array.isArray(data.folders) ? data.folders : [];
     data.trash = Array.isArray(data.trash) ? data.trash : [];
@@ -844,16 +836,9 @@ const canonicalizeDataBeforeSave = (data) => {
         }
     });
 
-    const activeNoteIds = new Set();
-    data.folders.forEach(folder => {
-        (Array.isArray(folder.notes) ? folder.notes : []).forEach(note => {
-            if (note?.id) activeNoteIds.add(String(note.id));
-        });
-    });
-    data.favorites = Array.from(new Set(data.favorites.map(id => String(id)).filter(id => activeNoteIds.has(id))));
-
-    pruneLastActiveNoteMapForData(data);
-    return data;
+    const cleanSessionMap = createSessionMapCleaner(data);
+    data.lastActiveNotePerFolder = cleanSessionMap(data.lastActiveNotePerFolder);
+    return cleanSessionMap;
 };
 
 const getNextActiveNoteAfterDeletion = (deletedNoteId, notesInView) => {
@@ -1205,10 +1190,9 @@ export const performDeleteItem = (id, type) => {
                     const rememberedNoteId = latestData.lastActiveNotePerFolder?.[nextFolder.id];
                     const rememberedNoteExists = rememberedNoteId
                         && nextFolder.notes.some(note => note.id === rememberedNoteId);
-                    const sortedNextNotes = sortNotes(nextFolder.notes, state.noteSortOrder);
                     postUpdateState.activeNoteId = rememberedNoteExists
                         ? rememberedNoteId
-                        : (sortedNextNotes[0]?.id ?? null);
+                        : firstSortedNoteId(nextFolder.notes, state.noteSortOrder);
                 } else {
                     postUpdateState.activeNoteId = null;
                 }
@@ -1236,10 +1220,16 @@ export const performDeleteItem = (id, type) => {
                         || String(note.content ?? '').toLowerCase().includes(searchTerm)
                     );
                 }
-                const nextNotes = activeView === RECENT.id
-                    ? [...remainingNotes].sort((a, b) => b.updatedAt - a.updatedAt)
-                    : sortNotes(remainingNotes, state.noteSortOrder);
-                postUpdateState.activeNoteId = nextNotes[0]?.id ?? null;
+                if (activeView === RECENT.id) {
+                    // 최근 노트는 고정 여부와 관계없이 수정 시각만 비교합니다.
+                    let recent = null;
+                    for (const note of remainingNotes) {
+                        if (!recent || note.updatedAt > recent.updatedAt) recent = note;
+                    }
+                    postUpdateState.activeNoteId = recent?.id ?? null;
+                } else {
+                    postUpdateState.activeNoteId = firstSortedNoteId(remainingNotes, state.noteSortOrder);
+                }
             }
         } else { // NOTE
             let noteToMove, sourceFolder;
@@ -1627,7 +1617,7 @@ export const handleEmptyTrash = async () => {
                 ));
                 const rememberedNoteId = latestData.lastActiveNotePerFolder?.[CONSTANTS.VIRTUAL_FOLDERS.ALL.id];
                 const rememberedNoteExists = activeNotes.some(note => note.id === rememberedNoteId);
-                const fallbackNoteId = sortNotes(activeNotes, state.noteSortOrder)[0]?.id ?? null;
+                const fallbackNoteId = firstSortedNoteId(activeNotes, state.noteSortOrder);
 
                 postUpdateState.activeFolderId = CONSTANTS.VIRTUAL_FOLDERS.ALL.id;
                 // 휴지통 비우기 후 전체 노트로 이동하면서 유효한 선택까지 복원합니다.

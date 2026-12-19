@@ -10,7 +10,7 @@ import { loadData, handleExport, handleImport, setupImportHandler, saveSession, 
 import {
     folderList, noteList, addFolderBtn, addNoteBtn, emptyTrashBtn, searchInput, clearSearchBtn, noteSortSelect,
     noteTitleInput, noteContentTextarea, noteContentView, shortcutGuideBtn, settingsBtn,
-    showToast, showShortcutModal, sortNotes, showDatePickerPopover, showConfirm as showConfirmModal,
+    showToast, showShortcutModal, firstSortedNoteId, showDatePickerPopover, showConfirm as showConfirmModal,
     settingsModal, settingsModalCloseBtn, settingsTabs,
     settingsCol1Width, settingsCol2Width,
     settingsEditorFontFamily, settingsEditorFontSize,
@@ -676,12 +676,10 @@ class Dashboard {
             dietChallengeIframe: document.getElementById('diet-challenge-iframe'),
             closeDietChallengeBtn: document.getElementById('close-diet-challenge-btn'),
         };
-        this.internalState = { calendarToday: toYYYYMMDD(new Date()), currentDate: state.dateFilter ? new Date(state.dateFilter) : new Date(), analogClockTimerId: null, digitalClockIntervalId: null, clockPanelVisible: true, weatherFetchController: null, weatherFetchPromise: null, weatherFetchKey: null, displayedMonth: null, clockFaceCache: null, };
+        this.internalState = { calendarToday: toYYYYMMDD(new Date()), currentDate: state.dateFilter ? new Date(state.dateFilter) : new Date(), clockTimerId: null, clockPanelVisible: true, weatherFetchController: null, weatherFetchPromise: null, weatherFetchKey: null, displayedMonth: null, clockFaceCache: null, };
         this.observer = null;
     }
     init() {
-        this._initAnalogClock();
-        this._startClocks(); // 첫 디지털 시각도 관찰자의 첫 콜백 전에 표시합니다.
         if (document.body) {
             let dark = document.body.classList.contains('dark-mode');
             new MutationObserver(() => {
@@ -725,6 +723,16 @@ class Dashboard {
         };
         syncVisibility();
         document.addEventListener('visibilitychange', syncVisibility);
+        // 절전 복귀·시스템 시간 변경 후에는 분 타이머를 기다리지 않고 보정합니다.
+        window.addEventListener('focus', () => {
+            if (document.hidden || !this.internalState.clockPanelVisible) return;
+            const now = new Date();
+            if (this.internalState.displayedMinute !== now.getHours() * 60 + now.getMinutes()
+                || this.internalState.calendarToday !== toYYYYMMDD(now)) {
+                this._stopClocks();
+                this._startClocks();
+            }
+        });
         window.addEventListener('online', refreshVisibleWeather);
         this.renderCalendar();
         // unload는 생략될 수 있습니다. pagehide에서는 정리하고 BFCache 복귀 시 재개합니다.
@@ -920,9 +928,24 @@ class Dashboard {
         });
         this.observer.observe(this.dom.panel);
     }
-    _startClocks() { if (document.hidden) return; if (!this.internalState.digitalClockIntervalId) { this._updateDigitalClock(); this.internalState.digitalClockIntervalId = setInterval(this._updateDigitalClock.bind(this), 1000); } if (!this.internalState.analogClockTimerId) this._scheduleAnalogClockUpdates(); }
-    _stopClocks() { if (this.internalState.digitalClockIntervalId) { clearInterval(this.internalState.digitalClockIntervalId); this.internalState.digitalClockIntervalId = null; } if (this.internalState.analogClockTimerId) { clearTimeout(this.internalState.analogClockTimerId); this.internalState.analogClockTimerId = null; } }
-    
+    // 두 시계 모두 분까지만 표시합니다. 한 타이머로 분 경계에서 함께 갱신하고
+    // 매번 실제 시각으로 다음 경계를 계산해 콜백 지연이 누적되지 않도록 합니다.
+    _startClocks() {
+        if (document.hidden || !this.internalState.clockPanelVisible || this.internalState.clockTimerId !== null) return;
+        const delay = 60000 - (Date.now() % 60000) + 50;
+        this.internalState.clockTimerId = setTimeout(() => {
+            this.internalState.clockTimerId = null;
+            this._startClocks();
+        }, delay);
+        this._updateDigitalClock();
+        this._initAnalogClock();
+    }
+
+    _stopClocks() {
+        if (this.internalState.clockTimerId !== null) clearTimeout(this.internalState.clockTimerId);
+        this.internalState.clockTimerId = null;
+    }
+
     _getWeatherInfo(wmoCode, isDay = true) {
         let weather = CONSTANTS.DASHBOARD.WMO_MAP[wmoCode] ?? { icon: "❓", text: "알 수 없음" };
         if (!isDay) {
@@ -952,8 +975,18 @@ class Dashboard {
         }
         this.renderCalendar(true);
     }
-    _initAnalogClock(forceRedraw = false) { if (!this.dom.analogClockCanvas) return; if (this.internalState.analogClockTimerId) { clearTimeout(this.internalState.analogClockTimerId); this.internalState.analogClockTimerId = null; } if (forceRedraw || !this.internalState.clockFaceCache) this._drawStaticClockFace(); const ctx = this.dom.analogClockCanvas.getContext('2d'); const radius = this.dom.analogClockCanvas.height / 2; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.translate(radius, radius); this._drawHandsOnTop(); if (!document.hidden && this.internalState.clockPanelVisible) this._scheduleAnalogClockUpdates({ drawImmediately: false }); }
-    
+    _initAnalogClock(forceRedraw = false) {
+        if (!this.dom.analogClockCanvas) return;
+        if (forceRedraw || !this.internalState.clockFaceCache) {
+            this._drawStaticClockFace();
+            const ctx = this.dom.analogClockCanvas.getContext('2d');
+            const radius = this.dom.analogClockCanvas.height / 2;
+            ctx.setTransform(1, 0, 0, 1, 0, 0);
+            ctx.translate(radius, radius);
+        }
+        this._drawHandsOnTop();
+    }
+
     // [개선] 시계 디자인을 더 미려하게 수정합니다. (시계판, 눈금, 숫자)
     _drawStaticClockFace() {
         if (!this.dom.analogClockCanvas) return;
@@ -1063,26 +1096,6 @@ class Dashboard {
         ctx.arc(0, 0, radius * 0.02, 0, 2 * Math.PI);
         ctx.fillStyle = style.getPropertyValue('--solar-base3').trim();
         ctx.fill();
-    }
-    
-    _scheduleAnalogClockUpdates({ drawImmediately = true } = {}) {
-        if (drawImmediately) this._drawHandsOnTop();
-
-        const scheduleNextMinute = () => {
-            if (document.hidden || !this.internalState.clockPanelVisible) {
-                this.internalState.analogClockTimerId = null;
-                return;
-            }
-            // 초침이 없는 시계는 분 경계에서만 다시 그리면 됩니다. 매 프레임 RAF를
-            // 돌리면 새 탭이 열려 있는 내내 불필요한 CPU·배터리를 사용합니다.
-            const delayUntilNextMinute = 60000 - (Date.now() % 60000) + 50;
-            this.internalState.analogClockTimerId = setTimeout(() => {
-                if (!document.hidden && this.internalState.clockPanelVisible) this._drawHandsOnTop();
-                scheduleNextMinute();
-            }, delayUntilNextMinute);
-        };
-
-        scheduleNextMinute();
     }
     
     _setDashboardWeatherContent(icon, temp = null) {
@@ -1354,13 +1367,12 @@ class Dashboard {
                 if (searchInput) searchInput.value = '';
                 this.internalState.currentDate = newFilterDate;
                 const notesOnDate = getNotesForDate(newFilterDate);
-                const sortedNotes = sortNotes(notesOnDate, state.noteSortOrder);
                 // 날짜 필터 자체는 dateFilter가 결정하되, 세션에는 유효한 기반 폴더를 남깁니다.
                 // activeFolderId가 null인 채 새로고침되면 전체 노트 화면에서 선택 노트를
                 // 복원하지 못하고 빈 편집기로 시작합니다.
                 setState({
                     dateFilter: newFilterDate,
-                    activeNoteId: sortedNotes[0]?.id ?? null,
+                    activeNoteId: firstSortedNoteId(notesOnDate, state.noteSortOrder),
                     activeFolderId: CONSTANTS.VIRTUAL_FOLDERS.ALL.id,
                     searchTerm: ''
                 });
@@ -1754,16 +1766,20 @@ const _navigateList = async (type, direction) => {
 
         // 휴지통의 노트 목록에는 삭제된 폴더 행도 섞여 있습니다. 키보드 노트 이동이
         // 폴더 ID를 activeNoteId로 저장하지 않도록 요청한 타입과 실제 행 타입이 같은 항목만 탐색합니다.
-        const items = Array.from(list.querySelectorAll('.item-list-entry'))
-            .filter(item => (item.dataset.type || type) === type);
-        if (items.length === 0) return;
-
         const activeId = type === CONSTANTS.ITEM_TYPE.FOLDER ? state.activeFolderId : state.activeNoteId;
-        const currentIndex = items.findIndex(item => item.dataset.id === activeId);
-        const nextIndex = currentIndex === -1
-            ? (direction === 1 ? 0 : items.length - 1)
-            : (currentIndex + direction + items.length) % items.length;
-        const nextId = items[nextIndex]?.dataset.id;
+        const isCandidate = row => row?.classList?.contains('item-list-entry') && (row.dataset.type || type) === type;
+        // 키를 누를 때마다 전체 목록을 배열로 만들지 않고, 현재 행에서 양방향으로 순환합니다.
+        const focused = document.activeElement?.closest('.item-list-entry');
+        const current = focused?.parentElement === list && focused.dataset.id === activeId
+            ? focused : activeId && list.querySelector(`.item-list-entry[data-id="${escapeCssAttributeValue(activeId)}"]`);
+        const edge = direction === 1 ? list.firstElementChild : list.lastElementChild;
+        const step = row => direction === 1 ? row.nextElementSibling : row.previousElementSibling;
+        let next = isCandidate(current) ? step(current) || edge : edge;
+        while (next && !isCandidate(next)) {
+            next = step(next);
+            if (!next && isCandidate(current)) next = edge;
+        }
+        const nextId = next?.dataset.id;
         if (!nextId) return;
 
         const changed = type === CONSTANTS.ITEM_TYPE.FOLDER

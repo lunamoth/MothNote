@@ -3,10 +3,10 @@
 import { state, setState, findFolder, findNote, CONSTANTS } from './state.js';
 import { saveSession } from './storage.js';
 import {
-    searchInput, showConfirm, sortNotes, showToast
+    searchInput, showConfirm, firstSortedNoteId, showToast
 } from './components.js';
 import { saveCurrentNoteIfChanged, finishPendingRename, toYYYYMMDD, getNotesForDate } from './itemActions.js';
-import { clearSortedNotesCache, sortTrashNotesForDisplay, filterNotesBySearch } from './renderer.js';
+import { clearSortedNotesCache, filterNotesBySearch } from './renderer.js';
 
 
 let searchDebounceTimer;
@@ -51,6 +51,15 @@ const isSelectableItemInCurrentView = (itemId) => {
         return Boolean(entry?.note && toYYYYMMDD(entry.note.createdAt) === toYYYYMMDD(state.dateFilter));
     }
 
+    // 검증된 활성 노트는 현재 색인에서 소속을 바로 확인합니다. 저장 대기 후에도
+    // 이 함수를 다시 호출하므로 이전 폴더의 위치를 그대로 신뢰하지 않습니다.
+    const entry = state.noteMap.get(normalizedId);
+    const { ALL, RECENT, FAVORITES } = CONSTANTS.VIRTUAL_FOLDERS;
+    if (entry && (state.activeFolderId === ALL.id || state.activeFolderId === RECENT.id)) return true;
+    if (entry && state.activeFolderId === FAVORITES.id) return state.favorites.has(normalizedId);
+    if (entry && entry.folderId === state.activeFolderId
+        && state.folders[entry.folderIndex]?.notes?.[entry.noteIndex] === entry.note) return true;
+
     const { item: currentFolder } = findFolder(state.activeFolderId);
     return Array.isArray(currentFolder?.notes)
         && currentFolder.notes.some(item => String(item?.id ?? '') === normalizedId)
@@ -65,7 +74,7 @@ const fallbackToAllNotesForMissingFolder = (missingFolderId) => {
     const rememberedNoteId = state.lastActiveNotePerFolder[CONSTANTS.VIRTUAL_FOLDERS.ALL.id];
     const fallbackNoteId = rememberedNoteId && allNotes.some(note => note.id === rememberedNoteId)
         ? rememberedNoteId
-        : sortNotes(allNotes, state.noteSortOrder)[0]?.id ?? null;
+        : firstSortedNoteId(allNotes, state.noteSortOrder);
     const nextLastActiveNotePerFolder = { ...state.lastActiveNotePerFolder };
     if (fallbackNoteId) {
         nextLastActiveNotePerFolder[CONSTANTS.VIRTUAL_FOLDERS.ALL.id] = fallbackNoteId;
@@ -133,11 +142,14 @@ export const changeActiveNote = async (newNoteId) => {
 // 휴지통은 사용자 정렬을 지원하지 않지만 화면에는 최근 삭제한 항목부터 표시합니다.
 // 기존 선택이 없는 경우에만 목록과 같은 순서로 첫 노트를 찾습니다.
 const firstNoteInDisplayOrder = (notes, folder) => {
-    if (folder?.id === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) {
-        return sortTrashNotesForDisplay(notes)[0]?.id ?? null;
+    if (folder?.id !== CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) {
+        return folder?.isSortable === false ? notes[0]?.id ?? null : firstSortedNoteId(notes, state.noteSortOrder);
     }
-    const ordered = folder?.isSortable === false ? notes : sortNotes(notes, state.noteSortOrder);
-    return ordered[0]?.id ?? null;
+    let first = null;
+    for (const note of notes) {
+        if (!first || (note.deletedAt ?? 0) > (first.deletedAt ?? 0)) first = note;
+    }
+    return first?.id ?? null;
 };
 
 export const changeActiveFolder = async (newFolderId, options = {}) => {
@@ -188,11 +200,8 @@ export const changeActiveFolder = async (newFolderId, options = {}) => {
     const notesInFolder = Array.isArray(folder.notes) ? folder.notes : [];
     // 휴지통 가상 폴더는 삭제된 폴더/노트를 한 배열에 보관합니다. 자동 선택은 실제 노트만
     // 대상으로 해야 activeNoteId가 폴더 ID로 오염되지 않습니다.
-    // findNote()는 호출할 때마다 해당 폴더에서 노트의 위치를 다시 찾습니다.
-    // 모든 항목에 반복하면 큰 폴더를 열 때 제곱 시간으로 화면이 멈출 수 있습니다.
-    // 검색에서 사용하는 동일한 일괄 판별을 재사용해 활성 노트와 휴지통 노트를
-    // 각각 한 번 만든 인덱스로 확인합니다.
-    const selectableNotesInFolder = getSelectableNotes(notesInFolder);
+    // 검색과 폴더 이동의 선택 가능 여부를 같은 기준으로 검사합니다.
+    const selectableNotesInFolder = getSelectableNotes(notesInFolder, newFolderId);
     
     let nextActiveNoteId = null;
     const lastActiveNoteId = state.lastActiveNotePerFolder[newFolderId];
@@ -227,20 +236,16 @@ const getCurrentViewNotes = () => {
 
 // 휴지통 목록은 폴더/노트가 섞여 있어 표시 대상과 편집기 선택 대상이 다릅니다.
 // 검색 결과 자체에는 폴더를 남기되 activeNoteId 후보는 실제 노트만 허용합니다.
-const getSelectableNotes = items => {
-    // findNote()는 노트 하나마다 폴더와 노트 배열에서 위치를 다시 찾습니다.
-    // 검색 결과 전체에 반복 호출하면 같은 폴더에 노트가 많을 때 제곱 시간으로 느려집니다.
-    // 활성 노트는 이미 구축된 noteMap을 사용하고, 휴지통 노트 ID도 한 번만 모읍니다.
-    const trashNoteIds = new Set();
-    for (const item of state.trash) {
-        if (!item || typeof item !== 'object' || item.type === CONSTANTS.ITEM_TYPE.FOLDER || Array.isArray(item.notes)) continue;
-        if (item.type === CONSTANTS.ITEM_TYPE.NOTE || 'title' in item || 'content' in item) {
-            trashNoteIds.add(item.id);
-        }
-    }
+const getSelectableNotes = (items, folderId = state.dateFilter ? null : state.activeFolderId) => {
+    // 입력은 현재 폴더 또는 날짜 필터에서 온 실제 항목입니다. 일반 노트만 들어 있는
+    // 목록을 열거나 검색할 때는 무관한 휴지통 전체를 순회하지 않습니다.
     return (Array.isArray(items) ? items : []).filter(item => {
-        const itemId = String(item?.id ?? '');
-        return Boolean(itemId && (state.noteMap.has(itemId) || trashNoteIds.has(itemId)));
+        const id = String(item?.id ?? '');
+        if (!id) return false;
+        if (state.noteMap.has(id)) return true;
+        return folderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id
+            && item.type !== CONSTANTS.ITEM_TYPE.FOLDER && !Array.isArray(item.notes)
+            && (item.type === CONSTANTS.ITEM_TYPE.NOTE || 'title' in item || 'content' in item);
     });
 };
 

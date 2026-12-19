@@ -374,6 +374,16 @@
     };
 
     // --- 0.1 유틸리티 (DateUtil, MathUtil, DomUtil) ---
+    // 한 번의 동기 화면 갱신에서만 날짜 계산을 공유합니다. 일부 도표는 반환값의
+    // 날짜를 직접 이동하므로 가변 Date 객체 자체를 공유하지 않습니다.
+    let renderDates = null;
+    const calendarStamp = date => {
+        const year = date.getFullYear(), month = date.getMonth(), day = date.getDate();
+        return year >= 0 && year < 100
+            ? new Date(0).setUTCFullYear(year, month, day)
+            : Date.UTC(year, month, day);
+    };
+
     const DateUtil = {
         fromParts: (year, month, day) => {
             if (year < 0 || year >= 100) return new Date(year, month, day);
@@ -384,8 +394,12 @@
         },
         parse: (str) => {
             if (!str) return null;
+            const cached = renderDates?.get(str);
+            if (cached) return new Date(cached.time);
             const [year, month, day] = str.split('-').map(Number);
-            return DateUtil.fromParts(year, month - 1, day);
+            const date = DateUtil.fromParts(year, month - 1, day);
+            if (renderDates) renderDates.set(str, { time: date.getTime(), day: calendarStamp(date) });
+            return date;
         },
         format: (date) => {
             const y = String(date.getFullYear()).padStart(4, '0');
@@ -397,15 +411,7 @@
             const startDate = d1 instanceof Date ? d1 : new Date(d1);
             const endDate = d2 instanceof Date ? d2 : new Date(d2);
             // 달력의 월·주 경계가 0~99년이면 Date.UTC()의 1900년 보정을 피합니다.
-            const utcDay = date => {
-                const year = date.getFullYear();
-                const month = date.getMonth();
-                const day = date.getDate();
-                return year >= 0 && year < 100
-                    ? new Date(0).setUTCFullYear(year, month, day)
-                    : Date.UTC(year, month, day);
-            };
-            return (utcDay(endDate) - utcDay(startDate)) / 86400000;
+            return (calendarStamp(endDate) - calendarStamp(startDate)) / 86400000;
         },
         addDays: (dateStr, days) => {
             const d = DateUtil.parse(dateStr);
@@ -457,15 +463,17 @@
         }
     };
 
+    const recordDay = key => {
+        const cached = renderDates?.get(key);
+        if (cached) return cached.day;
+        const date = DateUtil.parse(key);
+        return date ? calendarStamp(date) : NaN;
+    };
+
     const isNextCalendarDay = (previousRecord, currentRecord) => {
         if (!previousRecord || !currentRecord) return false;
-        const previousDate = DateUtil.parse(previousRecord.date);
-        const currentDate = DateUtil.parse(currentRecord.date);
-        return previousDate instanceof Date
-            && currentDate instanceof Date
-            && !Number.isNaN(previousDate.getTime())
-            && !Number.isNaN(currentDate.getTime())
-            && DateUtil.daysBetween(previousDate, currentDate) === 1;
+        // 현지 자정의 시각 차이가 아니라 달력 날짜끼리 비교해 서머타임 전환도 유지합니다.
+        return recordDay(currentRecord.date) - recordDay(previousRecord.date) === 86400000;
     };
 
     const isConsecutiveDailyRecordRange = (records) => (
@@ -2182,6 +2190,16 @@
     }
 
     function updateUI() {
+        const previous = renderDates;
+        renderDates = new Map();
+        try {
+            renderUI();
+        } finally {
+            renderDates = previous;
+        }
+    }
+
+    function renderUI() {
         // 테마/필터/설정 변경도 전체 표를 다시 그립니다. 렌더링 전에 현재 입력값을
         // 메모리 초안으로 옮겨, 저장 버튼을 누르기 전의 인라인 편집이 사라지지 않게 합니다.
         captureInlineEditDraftFromDom();
@@ -2381,7 +2399,10 @@
 
         let fatChange = null, lbmChange = null;
         const firstFatRec = records.find(r => r.fat);
-        const lastFatRec = [...records].reverse().find(r => r.fat);
+        let lastFatRec;
+        for (let i = records.length - 1; i >= 0; i--) {
+            if (records[i].fat) { lastFatRec = records[i]; break; }
+        }
         if(firstFatRec && lastFatRec && firstFatRec.date !== lastFatRec.date) {
             const startFatKg = firstFatRec.weight * (firstFatRec.fat / 100);
             const endFatKg = lastFatRec.weight * (lastFatRec.fat / 100);
@@ -2450,7 +2471,7 @@
         let weeklyAvgLoss = '-';
         if(records.length >= 2) {
              const weeks = {};
-             [...records].forEach(r => {
+             records.forEach(r => {
                 const d = DateUtil.parse(r.date);
                 const day = d.getDay();
                 const monday = new Date(d.setDate(d.getDate() - day + (day == 0 ? -6 : 1)));
@@ -5559,15 +5580,22 @@
 
     function updateHistogram(colors) {
         if(AppState.records.length === 0) return;
-        const weights = AppState.records.map(r => r.weight);
-        const min = Math.floor(MathUtil.min(weights));
-        const max = Math.ceil(MathUtil.max(weights));
-        
+        // 각 kg 구간마다 전체 기록을 다시 필터링하지 않습니다.
+        // 최고 체중의 올림값까지 빈 구간(0일)을 그대로 표시합니다.
+        let min = Infinity, max = -Infinity;
+        const counts = new Map();
+        for (const { weight } of AppState.records) {
+            const bucket = Math.floor(weight);
+            min = Math.min(min, bucket);
+            max = Math.max(max, Math.ceil(weight));
+            counts.set(bucket, (counts.get(bucket) ?? 0) + 1);
+        }
+
         const labels = [];
         const data = [];
-        for(let i=min; i<=max; i++) {
+        for (let i = min; i <= max; i++) {
             labels.push(i + 'kg대');
-            data.push(weights.filter(w => Math.floor(w) === i).length);
+            data.push(counts.get(i) ?? 0);
         }
 
         const ctx = document.getElementById('histogramChart').getContext('2d');
@@ -6699,10 +6727,16 @@
         const daysInMonth = DateUtil.getDaysInMonth(year, month);
         
         const dayMap = {};
-        AppState.records.forEach(r => {
+        const indexByDate = new Map();
+        // 유효한 기록은 YYYY-MM-DD 형식입니다. 표시할 달의 기록만 해석하고
+        // 전체 배열에서의 위치를 보존해 월 첫날도 전월 기록과 비교합니다.
+        const monthPrefix = DateUtil.format(firstDay).slice(0, -2);
+        AppState.records.forEach((r, index) => {
+            if (!r.date.startsWith(monthPrefix)) return;
             const rd = DateUtil.parse(r.date);
-            if(rd.getFullYear() === year && rd.getMonth() === month) {
+            if (rd.getFullYear() === year && rd.getMonth() === month) {
                 dayMap[rd.getDate()] = r.weight;
+                if (!indexByDate.has(r.date)) indexByDate.set(r.date, index);
             }
         });
 
@@ -6744,7 +6778,7 @@
             let diffHtml = '';
             
             const currentDateStr = DateUtil.format(DateUtil.fromParts(year, month, d));
-            const targetIdx = AppState.records.findIndex(r => r.date === currentDateStr);
+            const targetIdx = indexByDate.get(currentDateStr);
             
             if(targetIdx > 0 && isNextCalendarDay(AppState.records[targetIdx-1], AppState.records[targetIdx])) {
                 const currentW = AppState.records[targetIdx].weight;

@@ -985,7 +985,10 @@ document.addEventListener('DOMContentLoaded', () => {
             if (renderFunction) {
                 // 한 화면의 동기 렌더에서만 집계와 생성일을 재사용합니다.
                 // 입력·저장·자정 이후의 호출은 항상 다시 계산합니다.
-                this._renderCalculationCache = { stats: new Map(), createdDates: new Map(), today: this.normalizeLocalDate(new Date()) };
+                this._renderCalculationCache = {
+                    stats: new Map(), createdDates: new Map(), countableDates: new Map(),
+                    today: this.normalizeLocalDate(new Date()), heatmap: null
+                };
                 try {
                     renderFunction.call(this);
                 } finally {
@@ -1509,7 +1512,6 @@ document.addEventListener('DOMContentLoaded', () => {
             }[period];
 
             const { startDate, endDate } = this.getReportDateRange(period);
-            const currentStats = this.calculateReportStats(startDate, endDate);
             
             const activeHabits = this.state.habits.filter(h => !h.isArchived);
 
@@ -1521,6 +1523,18 @@ document.addEventListener('DOMContentLoaded', () => {
                 .filter(item => item.performance.possible > 0)
                 .sort((a, b) => b.performance.rate - a.performance.rate || b.performance.completed - a.performance.completed);
             
+            // 같은 기간의 개별 집계에서 원래 횟수를 합산합니다. 습관별 반올림 비율은
+            // 사용하지 않아 전체 달성률과 이전 기간 비교 기준이 유지됩니다.
+            let totalPossible = 0, totalCompleted = 0;
+            for (const { performance } of habitPerformances) {
+                totalPossible += performance.possible;
+                totalCompleted += performance.completed;
+            }
+            const currentStats = {
+                totalPossible, totalCompleted,
+                rate: totalPossible ? Math.round(totalCompleted / totalPossible * 100) : 0
+            };
+
             let mostMissedHabit = null;
             if (activeHabits.length > 0) {
                 const missedCounts = activeHabits.map(habit => ({
@@ -2091,7 +2105,10 @@ document.addEventListener('DOMContentLoaded', () => {
             let lastCompletionDate = null;
 
             for (const date of completedDates) {
-                if (lastCompletionDate) {
+                if (lastCompletionDate && this.getCalendarDayOffset(lastCompletionDate, date) === 1) {
+                    // 연속된 달력 날짜 사이에는 빠뜨릴 수 있는 예정일이 없습니다.
+                    currentLongestStreak++;
+                } else if (lastCompletionDate) {
                     const gapStart = new Date(lastCompletionDate);
                     gapStart.setDate(gapStart.getDate() + 1);
                     const gapEnd = new Date(date);
@@ -2226,7 +2243,15 @@ document.addEventListener('DOMContentLoaded', () => {
                 && targetDate <= today;
         },
         isHabitCountableOnDate(habit, date) {
-            const targetDate = this.normalizeLocalDate(date);
+            // 반복문에서 같은 Date 객체의 일자가 바뀔 수 있으므로 시각 값을 키로 씁니다.
+            // 이 객체는 읽기 전용이며 한 화면을 그리는 동안에만 공유합니다.
+            const cache = this._renderCalculationCache?.countableDates;
+            const key = date instanceof Date ? date.getTime() : NaN;
+            let targetDate = cache?.get(key);
+            if (!targetDate) {
+                targetDate = this.normalizeLocalDate(date);
+                if (targetDate && Number.isFinite(key)) cache?.set(key, targetDate);
+            }
             return !!targetDate
                 && this.isNormalizedHabitDateWithinTrackingRange(habit, targetDate)
                 && this.isHabitForDate(habit, targetDate);
@@ -2420,29 +2445,33 @@ document.addEventListener('DOMContentLoaded', () => {
             return { startDate, endDate, gridStartDate, weekCount };
         },
         
-        generateHeatmap(habit) {
+        getHeatmapDays() {
+            const cache = this._renderCalculationCache;
+            if (cache?.heatmap) return cache.heatmap;
             const { startDate, endDate, gridStartDate, weekCount } = this.getHeatmapDateRange();
-
-            const dates = [];
+            const days = [];
             for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-                dates.push(new Date(d));
+                days.push({
+                    date: new Date(d), dateStr: this.getDateString(d), dayOfWeek: d.getDay(),
+                    weekNumber: Math.floor(this.getCalendarDayOffset(gridStartDate, d) / 7)
+                });
             }
+            const result = { days, weekCount };
+            if (cache) cache.heatmap = result;
+            return result;
+        },
 
+        generateHeatmap(habit) {
+            const { days, weekCount } = this.getHeatmapDays();
             const cells = [];
-            
-            dates.forEach(date => {
-                const dateStr = this.getDateString(date);
+            for (const { date, dateStr, dayOfWeek, weekNumber } of days) {
                 // 일정 변경으로 비대상 요일이 된 기존 기록을 성공으로 칠하지 않습니다.
                 // 데이터는 그대로 남으며 통계·종합 히트맵의 기준과 일치합니다.
                 const isCompleted = this.isHabitCountableOnDate(habit, date)
                     && this.isHabitCompletedOn(habit, dateStr);
                 const level = isCompleted ? 4 : 0;
-                const dayOfWeek = date.getDay();
-                
-                const weekNumber = Math.floor(this.getCalendarDayOffset(gridStartDate, date) / 7);
-
                 cells.push(`<div class="heatmap-cell" data-level="${level}" title="${dateStr}" style="grid-column: ${weekNumber + 1}; grid-row: ${dayOfWeek + 1};"></div>`);
-            });
+            }
 
             return `<div class="heatmap-wrapper">
                 <div class="heatmap-body">
@@ -2455,43 +2484,28 @@ document.addEventListener('DOMContentLoaded', () => {
             const habits = this.state.habits.filter(h => !h.isArchived);
             if (habits.length === 0) return '<p>활성 습관이 없습니다.</p>';
 
-            const { startDate, endDate, gridStartDate, weekCount } = this.getHeatmapDateRange();
-
-            const dailyData = {};
-            for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-                const dateStr = this.getDateString(d);
+            const { days, weekCount } = this.getHeatmapDays();
+            const cells = [];
+            for (const { date, dateStr, dayOfWeek, weekNumber } of days) {
                 let possible = 0;
                 let completed = 0;
-                habits.forEach(habit => {
-                    if (this.isHabitCountableOnDate(habit, d)) {
-                        possible++;
-                        if (this.isHabitCompletedOn(habit, dateStr)) {
-                            completed++;
-                        }
-                    }
-                });
-                dailyData[dateStr] = { possible, completed };
-            }
-            
-            const cells = [];
-            for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-                const dateStr = this.getDateString(d);
-                const data = dailyData[dateStr];
+                for (const habit of habits) {
+                    if (!this.isHabitCountableOnDate(habit, date)) continue;
+                    possible++;
+                    if (this.isHabitCompletedOn(habit, dateStr)) completed++;
+                }
                 let level = 0;
                 let title = `${dateStr}: 예정된 습관 없음`;
 
-                if (data && data.possible > 0) {
-                    const rate = data.completed / data.possible;
+                if (possible > 0) {
+                    const rate = completed / possible;
                     if (rate === 1) level = 4;
                     else if (rate >= 0.67) level = 3;
                     else if (rate >= 0.34) level = 2;
                     else if (rate > 0) level = 1;
-                    title = `${dateStr}: ${data.completed} / ${data.possible}개 완료 (${Math.round(rate * 100)}%)`;
+                    title = `${dateStr}: ${completed} / ${possible}개 완료 (${Math.round(rate * 100)}%)`;
                 }
                 
-                const dayOfWeek = d.getDay();
-                const weekNumber = Math.floor(this.getCalendarDayOffset(gridStartDate, d) / 7);
-
                 cells.push(`<div class="heatmap-cell" data-level="${level}" title="${this.escapeHTML(title)}" style="grid-column: ${weekNumber + 1}; grid-row: ${dayOfWeek + 1};"></div>`);
             }
 

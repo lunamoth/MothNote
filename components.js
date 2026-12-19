@@ -392,6 +392,16 @@ export const compareNotes = (a, b, sortOrder) => {
     }
 };
 
+// 선택할 한 건만 필요할 때는 배열 복사와 전체 정렬을 생략합니다.
+// 비교 결과가 같은 항목은 기존 안정 정렬과 같이 먼저 나온 노트를 선택합니다.
+export const firstSortedNoteId = (notes, sortOrder) => {
+    let first = null;
+    for (const note of notes) {
+        if (!first || compareNotes(note, first, sortOrder) < 0) first = note;
+    }
+    return first?.id ?? null;
+};
+
 export const sortNotes = (notes, sortOrder) => {
     if (!notes) return [];
     return [...notes].sort((a, b) => compareNotes(a, b, sortOrder));

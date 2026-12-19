@@ -297,7 +297,7 @@ export const saveSession = ({ allowDuringInitialization = false } = {}) => {
 };
 
 
-const buildDataReferenceContext = (data) => {
+const buildDataReferenceContext = (data, verifiedIds = null) => {
     const folders = Array.isArray(data?.folders) ? data.folders : [];
     const trash = Array.isArray(data?.trash) ? data.trash : [];
     const rawFavorites = data?.favorites instanceof Set
@@ -306,7 +306,7 @@ const buildDataReferenceContext = (data) => {
     const favorites = new Set(rawFavorites.map(String));
 
     const noteIdsByFolder = new Map();
-    const activeNoteIds = new Set();
+    const activeNoteIds = verifiedIds ?? new Set();
     // 휴지통에는 삭제된 폴더와 노트가 함께 있으므로, 마지막 활성 "노트" 참조에는
     // 실제 노트 ID만 허용합니다. 폴더 ID까지 포함하면 activeNoteId가 폴더를 가리킬 수 있습니다.
     const trashNoteIds = new Set();
@@ -319,7 +319,7 @@ const buildDataReferenceContext = (data) => {
             if (!note?.id) return;
             const noteId = String(note.id);
             noteIds.add(noteId);
-            activeNoteIds.add(noteId);
+            if (!verifiedIds) activeNoteIds.add(noteId);
         });
         noteIdsByFolder.set(folderId, noteIds);
     });
@@ -407,7 +407,7 @@ const createUnrecoverableAppStateError = message => {
  * [CRITICAL FIX] 로드된 데이터의 무결성을 검증하고, 손상된 배열/객체/ID 참조를 자동 복구합니다.
  * 일반 폴더는 type 필드가 없으므로 notes 배열을 기준으로도 폴더를 판별합니다.
  * @param {object} data - chrome.storage.local에서 로드한 appState 객체
- * @returns {{sanitizedData: object, wasSanitized: boolean, shouldNotify: boolean, isTopLevelInvalid: boolean, idUpdateMap: Map<string, string>, folderIdUpdateMap: Map<string, string>, noteIdUpdateMap: Map<string, string>}}
+ * @returns {{sanitizedData: object, wasSanitized: boolean, shouldNotify: boolean, isTopLevelInvalid: boolean, referenceContext?: object|null, idUpdateMap: Map<string, string>, folderIdUpdateMap: Map<string, string>, noteIdUpdateMap: Map<string, string>}}
  */
 export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     const emptyMaps = {
@@ -593,6 +593,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     data.favorites = ensureArray(data.favorites);
     data.lastActiveNotePerFolder = ensureObject(data.lastActiveNotePerFolder);
 
+    const activeNoteIds = new Set();
     const normalizeNote = (rawNote, isTrash = false) => {
         if (!rawNote || typeof rawNote !== 'object' || Array.isArray(rawNote)) {
             markChanged();
@@ -602,6 +603,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         const note = rawNote;
         const originalId = note.id;
         normalizeId(note, CONSTANTS.ID_PREFIX.NOTE, CONSTANTS.ITEM_TYPE.NOTE);
+        if (!isTrash) activeNoteIds.add(note.id);
         // 저장된 문자열 제목은 가져오기와 동일하게 공백·줄바꿈·빈 문자열까지 보존합니다.
         // 표시용 대체 제목은 렌더러에서만 적용합니다.
         assignNormalizedValue(note, 'title', String(note.title ?? '제목 없는 노트'));
@@ -680,9 +682,6 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         })
         .filter(Boolean);
 
-    const activeNoteIds = new Set();
-    data.folders.forEach(folder => folder.notes.forEach(note => activeNoteIds.add(String(note.id))));
-
     // 즐겨찾기는 노트 ID 맵만 적용해야 폴더/노트 간 손상 ID 충돌에서도 잘못된 유형으로 이동하지 않습니다.
     const originalFavorites = data.favorites;
     const normalizedFavorites = Array.from(new Set(originalFavorites
@@ -708,7 +707,10 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         else applyOriginalFolderFix(item);
     });
 
-    const typedIdMaps = { folderIdUpdateMap, noteIdUpdateMap };
+    // 정제한 ID와 소속을 다시 순회하지 않도록, 이 저장본의 세션 검증에서만 공유합니다.
+    const referenceContext = Object.keys(data.lastActiveNotePerFolder).length
+        ? buildDataReferenceContext(data, activeNoteIds) : null;
+    const typedIdMaps = { folderIdUpdateMap, noteIdUpdateMap, referenceContext };
     // 실제 폴더뿐 아니라 가상 폴더 세션도 정상 참조로 인정합니다.
     data.lastActiveNotePerFolder = sanitizeLastActiveNoteMap(
         data.lastActiveNotePerFolder,
@@ -737,6 +739,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
 
     return {
         sanitizedData: data,
+        referenceContext,
         wasSanitized: changesMade,
         shouldNotify: notifyChangesMade,
         isTopLevelInvalid: false,
@@ -872,6 +875,7 @@ export const loadData = async () => {
             let loadedFolderIdUpdateMap = new Map();
             let loadedNoteIdUpdateMap = new Map();
             let shouldShowRecoveryNotice = false;
+            let startupReferences = null;
 
             if (hasStoredAppState) {
                 const pendingEmergencyBackup = localStorage.getItem(CONSTANTS.LS_KEY_EMERGENCY_CHANGES_BACKUP);
@@ -884,6 +888,7 @@ export const loadData = async () => {
                     throw createUnrecoverableAppStateError('저장된 노트 데이터의 최상위 구조가 손상되었습니다. 원본을 보존하기 위해 자동 초기화를 중단했습니다.');
                 }
                 loadedData = verification.sanitizedData;
+                startupReferences = verification.referenceContext;
                 loadedFolderIdUpdateMap = verification.folderIdUpdateMap;
                 loadedNoteIdUpdateMap = verification.noteIdUpdateMap;
                 shouldShowRecoveryNotice = verification.shouldNotify;
@@ -898,6 +903,7 @@ export const loadData = async () => {
 
             return {
                 loadedData,
+                startupReferences,
                 loadedFolderIdUpdateMap,
                 loadedNoteIdUpdateMap,
                 shouldShowRecoveryNotice
@@ -1548,7 +1554,9 @@ export const loadData = async () => {
             finalState.lastSavedTimestamp = authoritativeData.lastSavedTimestamp ?? null;
             const persistedLastActiveNotePerFolder = authoritativeData.lastActiveNotePerFolder || {};
             // 세션의 폴더별 마지막 노트와 현재 선택을 같은 데이터로 검증합니다.
-            const referenceContext = buildDataReferenceContext(finalState);
+            // 비상 복구 후 저장소를 다시 읽었다면 이전 스냅샷의 색인을 쓰지 않습니다.
+            const referenceContext = authoritativeData === loadedResult.loadedData && loadedResult.startupReferences
+                ? loadedResult.startupReferences : buildDataReferenceContext(finalState);
 
             // 일부 구버전 appState가 세션 선택을 함께 저장한 경우에만 호환용으로 복원합니다.
             // 그 밖의 임의 키는 런타임 상태에 절대 병합하지 않습니다.

@@ -516,8 +516,41 @@ const getActiveViewData = () => {
     return { name: `📁 ${activeFolderData.name}`, notes: activeFolderData.notes, isSortable: true, canAddNote: true, isTrashView: false };
 };
 
+// 저장소가 새 객체를 반환해도 목록 순서와 고정 구분선이 같으면 바뀐 행만 교체합니다.
+// 이름 변경·드래그·포커스가 걸린 목록과 휴지통은 기존 전체 렌더링 경로를 유지합니다.
+const patchSavedNoteRows = (previous, items) => {
+    if (!previous || !state.isPerformingOperation || previous.items === items
+        || previous.folderId !== state.activeFolderId || previous.active !== state.activeNoteId
+        || previous.searchTerm !== state.searchTerm || previous.items.length !== items.length
+        || state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id
+        || previous.renaming || state.renamingItemId || noteList.contains(document.activeElement)) return false;
+
+    const changed = [];
+    let dividerIndex = -1;
+    for (let i = 0; i < items.length; i++) {
+        const old = previous.items[i];
+        const note = items[i];
+        if (old.id !== note.id || old.isPinned !== note.isPinned || old.type !== note.type) return false;
+        if (dividerIndex < 0 && !note.isPinned) dividerIndex = i;
+        if (old.title !== note.title || old.content !== note.content
+            || previous.favorites.has(note.id) !== state.favorites.has(note.id)) changed.push(i);
+    }
+
+    const hasDivider = dividerIndex > 0;
+    if (noteList.childElementCount !== items.length + Number(hasDivider)
+        || noteList.querySelector('.dragging, .ripple, [contenteditable="true"]')) return false;
+    for (const i of changed) {
+        const row = noteList.children[i + (hasDivider && i >= dividerIndex ? 1 : 0)];
+        if (row?.dataset.id !== items[i].id) return false;
+        const replacement = createListItemElement(items[i], CONSTANTS.ITEM_TYPE.NOTE);
+        if (i >= 32) replacement.classList.add('defer-layout');
+        row.replaceWith(replacement);
+    }
+    return true;
+};
+
 // 같은 정렬 결과에서 편집을 시작하거나 선택만 바꾸면 기존 행을 그대로 둡니다.
-// 데이터·검색·이름 편집·폴더가 바뀐 경우에는 기존과 같이 목록을 다시 구성합니다.
+// 새 저장본은 표시 조건을 재검사하고, 검색·이름 편집·폴더가 바뀌면 목록을 다시 구성합니다.
 let lastNoteList = null;
 export const renderNotes = () => {
     const viewData = getActiveViewData();
@@ -610,7 +643,9 @@ export const renderNotes = () => {
             lastNoteList.active = state.activeNoteId;
         }
     } else {
-        renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
+        if (!patchSavedNoteRows(lastNoteList, sortedNotes)) {
+            renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
+        }
         lastNoteList = {
             items: sortedNotes, folderId: state.activeFolderId, active: state.activeNoteId,
             renaming: state.renamingItemId, favorites: state.favorites, searchTerm: state.searchTerm
