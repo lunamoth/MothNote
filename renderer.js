@@ -95,6 +95,19 @@ async function getMarkedParser() {
 }
 
 
+// 제목과 미리보기에서 같은 검색식을 사용하되 일치 개수 제한에 도달한 뒤에도
+// 다음 문자열의 첫 글자부터 검색합니다.
+let lastHighlightTerm, lastHighlightRegex;
+const getHighlightRegex = term => {
+    if (lastHighlightTerm !== term) {
+        const escapedTerm = term.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
+        lastHighlightRegex = new RegExp(`(${escapedTerm})`, 'gi');
+        lastHighlightTerm = term;
+    }
+    lastHighlightRegex.lastIndex = 0;
+    return lastHighlightRegex;
+};
+
 const highlightText = (container, text, term) => {
     const safeText = text ?? '';
     // [버그 수정] 검색어가 없거나, 텍스트가 없거나, 검색어가 너무 길면 하이라이트 없이 텍스트만 표시
@@ -106,8 +119,7 @@ const highlightText = (container, text, term) => {
     const fragment = document.createDocumentFragment();
 
     // [성능 개선] 기존 split 방식 대신 exec 루프를 사용하여 대용량 텍스트 하이라이트 성능을 개선합니다.
-    const escapedTerm = term.replace(/[\\^$.*+?()[\]{}|]/g, '\\$&');
-    const regex = new RegExp(`(${escapedTerm})`, 'gi');
+    const regex = getHighlightRegex(term);
 
     let lastIndex = 0;
     let highlightedCount = 0;
@@ -516,6 +528,44 @@ const getActiveViewData = () => {
     return { name: `📁 ${activeFolderData.name}`, notes: activeFolderData.notes, isSortable: true, canAddNote: true, isTrashView: false };
 };
 
+// 수정일·제목 정렬로 저장한 노트 한 건만 같은 고정 그룹 안에서 움직인 경우.
+// 나머지 행의 순서, 내용, 표시 상태가 모두 같은지 먼저 확인합니다.
+const patchMovedActiveNote = (previous, items) => {
+    const id = state.activeNoteId;
+    if (!id) return false;
+    const from = previous.items.findIndex(item => item.id === id);
+    const to = items.findIndex(item => item.id === id);
+    if (from < 0 || to < 0 || from === to || previous.items[from].isPinned !== items[to].isPinned) return false;
+
+    let firstUnpinned = -1;
+    for (let i = 0, j = 0; i < items.length; i++) {
+        const note = items[i];
+        if (!note.isPinned && firstUnpinned < 0) firstUnpinned = i;
+        if (previous.items[i].isPinned !== note.isPinned) return false;
+        if (i === to) continue;
+        if (j === from) j++;
+        const old = previous.items[j++];
+        if (old.id !== note.id || old.title !== note.title || old.content !== note.content
+            || old.type !== note.type || previous.favorites.has(note.id) !== state.favorites.has(note.id)) return false;
+    }
+
+    const hasDivider = firstUnpinned > 0;
+    if (noteList.childElementCount !== items.length + Number(hasDivider)
+        || noteList.querySelector('.dragging, .ripple, [contenteditable="true"]')) return false;
+    const offset = hasDivider && from >= firstUnpinned ? 1 : 0;
+    const source = noteList.children[from + offset];
+    const target = noteList.children[to + offset];
+    if (source?.dataset.id !== id || target?.dataset.id !== previous.items[to].id) return false;
+    const row = createListItemElement(items[to], CONSTANTS.ITEM_TYPE.NOTE);
+    if (to >= 32) row.classList.add('defer-layout');
+    noteList.insertBefore(row, from < to ? target.nextSibling : target);
+    source.remove();
+    // 32번째 경계를 넘을 때 기존 행 중 한 행만 지연 레이아웃 대상이 바뀝니다.
+    if (from < 32 && to >= 32) noteList.children[31 + offset].classList.remove('defer-layout');
+    if (from >= 32 && to < 32) noteList.children[32 + offset].classList.add('defer-layout');
+    return true;
+};
+
 // 저장소가 새 객체를 반환해도 목록 순서와 고정 구분선이 같으면 바뀐 행만 교체합니다.
 // 이름 변경·드래그·포커스가 걸린 목록과 휴지통은 기존 전체 렌더링 경로를 유지합니다.
 const patchSavedNoteRows = (previous, items) => {
@@ -530,7 +580,8 @@ const patchSavedNoteRows = (previous, items) => {
     for (let i = 0; i < items.length; i++) {
         const old = previous.items[i];
         const note = items[i];
-        if (old.id !== note.id || old.isPinned !== note.isPinned || old.type !== note.type) return false;
+        if (old.id !== note.id) return patchMovedActiveNote(previous, items);
+        if (old.isPinned !== note.isPinned || old.type !== note.type) return false;
         if (dividerIndex < 0 && !note.isPinned) dividerIndex = i;
         if (old.title !== note.title || old.content !== note.content
             || previous.favorites.has(note.id) !== state.favorites.has(note.id)) changed.push(i);

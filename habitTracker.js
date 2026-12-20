@@ -2163,17 +2163,6 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         getMissedCount(habit, startDate = null, endDate = null) {
-            const validLogDates = [];
-            for (const dateStr of Object.keys(habit.logs)) {
-                const parsedDate = this.parseDateString(dateStr);
-                if (!Number.isNaN(parsedDate.getTime())
-                    && this.getDateString(parsedDate) === dateStr
-                    && this.isNormalizedHabitDateWithinTrackingRange(habit, parsedDate)) {
-                    validLogDates.push([dateStr, parsedDate]);
-                }
-            }
-            if (validLogDates.length === 0 && !startDate) return 0;
-
             let firstDate = startDate
                 ? this.normalizeLocalDate(startDate)
                 : this.getHabitCreatedLocalDate(habit);
@@ -2192,14 +2181,22 @@ document.addEventListener('DOMContentLoaded', () => {
             const possible = this.getHabitOpportunityCountsByWeekday(habit, firstDate, lastDate)
                 .reduce((total, count) => total + count, 0);
             let completed = 0;
-            for (const [dateStr, logDate] of validLogDates) {
-                if (logDate < firstDate || logDate > lastDate) continue;
-                if (this.isNormalizedHabitDateWithinTrackingRange(habit, logDate)
-                    && this.isHabitForDate(habit, logDate)
-                    && this.isHabitCompletedOn(habit, dateStr)) {
-                    completed++;
-                }
+            // 기간이 지정된 보고서는 그 밖의 과거 로그를 Date로 변환하지 않습니다.
+            // 시작일이 없는 호출에서 유효한 로그가 하나도 없던 경우의 반환값도 유지합니다.
+            const firstKey = this.getDateString(firstDate);
+            const lastKey = this.getDateString(lastDate);
+            const fixedWidth = !!startDate && firstKey.length === 10 && lastKey.length === 10;
+            let hasValidLog = false;
+            for (const dateStr of Object.keys(habit.logs)) {
+                if (fixedWidth && dateStr.length === 10 && (dateStr < firstKey || dateStr > lastKey)) continue;
+                const logDate = this.parseDateString(dateStr);
+                if (Number.isNaN(logDate.getTime()) || this.getDateString(logDate) !== dateStr
+                    || !this.isNormalizedHabitDateWithinTrackingRange(habit, logDate)) continue;
+                hasValidLog = true;
+                if (logDate >= firstDate && logDate <= lastDate
+                    && this.isHabitForDate(habit, logDate) && this.isHabitCompletedOn(habit, dateStr)) completed++;
             }
+            if (!startDate && !hasValidLog) return 0;
             return Math.max(0, possible - completed);
         },
         

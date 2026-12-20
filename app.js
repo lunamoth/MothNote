@@ -708,6 +708,7 @@ class Dashboard {
             if (document.hidden || !this.internalState.clockPanelVisible) stopWeatherRefreshTimer();
             else startWeatherRefreshTimer();
         };
+        this.dom.analogClockCanvas?.addEventListener('contextrestored', () => this._initAnalogClock(true));
         this._setupVisibilityObserver(refreshVisibleWeather, syncWeatherRefreshTimer);
         // 숨겨진 탭뿐 아니라 젠 모드에서 가려진 패널도 반복 타이머를 중지합니다.
         // 복귀하면 즉시 날씨를 확인하고 기존 주기를 재개합니다.
@@ -984,7 +985,12 @@ class Dashboard {
             ctx.setTransform(1, 0, 0, 1, 0, 0);
             ctx.translate(radius, radius);
         }
-        this._drawHandsOnTop();
+        // 같은 분에 탭을 여러 번 오가도 화면이 그대로면 캔버스를 다시 칠하지 않습니다.
+        const now = new Date();
+        const minute = now.getHours() * 60 + now.getMinutes();
+        if (!forceRedraw && this.internalState.analogMinute === minute) return;
+        this._drawHandsOnTop(now);
+        this.internalState.analogMinute = minute;
     }
 
     // [개선] 시계 디자인을 더 미려하게 수정합니다. (시계판, 눈금, 숫자)
@@ -1041,7 +1047,7 @@ class Dashboard {
     }
     
     // [개선] 시침/분침 디자인을 개선하고 그림자를 추가합니다. 초침은 제거합니다.
-    _drawHandsOnTop() {
+    _drawHandsOnTop(now) {
         if (!this.dom.analogClockCanvas) return;
         const ctx = this.dom.analogClockCanvas.getContext('2d');
         const radius = this.dom.analogClockCanvas.height / 2;
@@ -1058,7 +1064,6 @@ class Dashboard {
         const fontColor = isDarkMode ? '#EEE8D5' : style.getPropertyValue('--font-color').trim();
         const shadowColor = 'rgba(0,0,0,0.2)';
 
-        const now = new Date();
         const h = now.getHours();
         const m = now.getMinutes();
         

@@ -282,15 +282,18 @@ const getFolderIdAfterSanitization = (folderId, folderIdUpdateMap = new Map()) =
 
 // 세션 상태(활성 폴더/노트 등) 저장
 // 초기화 중 임의의 중간 상태는 저장하지 않되, loadData()가 검증을 끝낸 최종 상태만 명시적으로 저장할 수 있습니다.
+// 폴더별 선택은 변경할 때마다 새 객체로 교체됩니다. 같은 세션의 탭 전환과
+// pagehide에서는 직렬화만 재사용하고, 다른 탭의 쓰기를 고려해 매번 저장합니다.
+let lastSerializedSession = null;
 export const saveSession = ({ allowDuringInitialization = false } = {}) => {
     if (window.hasInitializationFailed || (window.isInitializing && !allowDuringInitialization)) return;
     try {
-        localStorage.setItem(CONSTANTS.LS_KEY, JSON.stringify({
-            f: state.activeFolderId,
-            n: state.activeNoteId,
-            s: state.noteSortOrder,
-            l: state.lastActiveNotePerFolder
-        }));
+        const { activeFolderId: f, activeNoteId: n, noteSortOrder: s, lastActiveNotePerFolder: l } = state;
+        const last = lastSerializedSession;
+        if (!last || last.f !== f || last.n !== n || last.s !== s || last.l !== l) {
+            lastSerializedSession = { f, n, s, l, json: JSON.stringify({ f, n, s, l }) };
+        }
+        localStorage.setItem(CONSTANTS.LS_KEY, lastSerializedSession.json);
     } catch (e) {
         console.error("세션 저장 실패:", e);
     }

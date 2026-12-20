@@ -254,6 +254,8 @@ export const setCalendarRenderer = (renderer) => {
 
 
 const EMERGENCY_BACKUP_CONTENT_KEYS = ['noteUpdate', 'itemRename'];
+// 이 탭이 직전에 성공적으로 기록한 단독 노트 초안만 기억합니다.
+let lastStandaloneNoteBackup = null;
 
 // beforeunload는 탭 충돌, 브라우저 강제 종료, 프로세스 종료에서 실행이 보장되지 않습니다.
 // 편집 이벤트가 발생한 시점에 최소 변경분을 동기적으로 기록해 자동 저장 전의 짧은
@@ -273,7 +275,9 @@ export const persistEmergencyChangesBackupEntry = (entryKey, entryValue) => {
 
     try {
         const rawBackup = localStorage.getItem(backupKey);
-        if (rawBackup) {
+        // 같은 단독 초안을 통째로 덮어쓰는 경우에만 이전 본문 파싱을 생략합니다.
+        // 다른 탭의 변경이나 이름 변경 항목이 있으면 원래 병합 경로를 거칩니다.
+        if (rawBackup && !(entryKey === 'noteUpdate' && rawBackup === lastStandaloneNoteBackup)) {
             try {
                 const parsed = JSON.parse(rawBackup);
                 if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -327,7 +331,9 @@ export const persistEmergencyChangesBackupEntry = (entryKey, entryValue) => {
         }
 
         backup[entryKey] = currentEntry;
-        localStorage.setItem(backupKey, JSON.stringify(backup));
+        const serialized = JSON.stringify(backup);
+        localStorage.setItem(backupKey, serialized);
+        lastStandaloneNoteBackup = entryKey === 'noteUpdate' && !backup.itemRename ? serialized : null;
         return true;
     } catch (error) {
         // 입력 흐름을 막거나 토스트를 연속 표시하지 않습니다. 정상 자동 저장과
@@ -384,6 +390,7 @@ export const clearEmergencyChangesBackupEntry = (entryKey, shouldClearEntry) => 
     if (typeof localStorage === 'undefined') return;
 
     const backupKey = CONSTANTS.LS_KEY_EMERGENCY_CHANGES_BACKUP;
+    lastStandaloneNoteBackup = null;
     let rawBackup;
     try {
         rawBackup = localStorage.getItem(backupKey);
@@ -1689,6 +1696,8 @@ export const preserveUnchangedEditorContent = (storedContent, editorContent) => 
     const current = String(editorContent ?? '');
     if (typeof storedContent !== 'string') return current;
     if (storedContent === current) return storedContent;
+    // CRLF → LF 변환은 길이를 늘리지 않습니다.
+    if (current.length > storedContent.length) return current;
     if (!storedContent.includes('\r')) return current;
     return storedContent.replace(/\r\n?/g, '\n') === current ? storedContent : current;
 };

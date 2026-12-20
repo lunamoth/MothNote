@@ -2372,7 +2372,7 @@
         if (records.length > 1) {
             for (let i = 1; i < records.length; i++) {
                 const diff = MathUtil.diff(records[i].weight, records[i-1].weight);
-                const dayDiff = DateUtil.daysBetween(DateUtil.parse(records[i-1].date), DateUtil.parse(records[i].date));
+                const dayDiff = (recordDay(records[i].date) - recordDay(records[i-1].date)) / 86400000;
                 if (dayDiff === 1 && diff < 0) curStreak++;
                 else curStreak = 0;
                 if (curStreak > maxStreak) maxStreak = curStreak;
@@ -2419,33 +2419,40 @@
         const totalLost = MathUtil.diff(AppState.settings.startWeight, current);
         const bmi = calculateBmi(current);
 
-        const getRateVal = (days) => {
-             const now = new Date(); now.setHours(0,0,0,0);
-             const cutoff = new Date(now);
-             cutoff.setDate(cutoff.getDate() - (days - 1));
-             const rel = records.filter(r => {
-                 const date = DateUtil.parse(r.date);
-                 return date >= cutoff && date <= now;
-             });
-             if(rel.length < 2) return "-";
-             const diff = MathUtil.diff(rel[rel.length-1].weight, rel[0].weight);
-             const d = DateUtil.daysBetween(DateUtil.parse(rel[0].date), DateUtil.parse(rel[rel.length-1].date));
-             if(d===0) return "-";
-             const g = Math.round((diff / d) * 1000);
-             return `${g > 0 ? '+' : ''}${g}g / 일`;
-        };
-        const rate7 = getRateVal(7);
-        const rate30 = getRateVal(30);
-
+        // 한 번의 집계에서 기준일을 고정합니다. 정렬된 기록에서 필요한 구간만
+        // 이진 탐색하며, 자정·서머타임 경계는 기존 현지 Date 시각으로 비교합니다.
         const now = new Date(); now.setHours(0,0,0,0);
-        const thisWeekStart = new Date(now);
-        thisWeekStart.setDate(thisWeekStart.getDate() - 6);
-        const lastWeekStart = new Date(now);
-        lastWeekStart.setDate(lastWeekStart.getDate() - 13);
-        const t7 = thisWeekStart.getTime();
-        const t14 = lastWeekStart.getTime();
-        const thisW = records.filter(r => { const t = DateUtil.parse(r.date).getTime(); return t >= t7 && t <= now.getTime(); });
-        const lastW = records.filter(r => { const t = DateUtil.parse(r.date).getTime(); return t >= t14 && t < t7; });
+        const boundary = (daysAgo) => {
+            const date = new Date(now);
+            date.setDate(date.getDate() - daysAgo);
+            return date.getTime();
+        };
+        const lowerBound = time => {
+            let lo = 0, hi = records.length;
+            while (lo < hi) {
+                const mid = Math.floor((lo + hi) / 2);
+                const key = records[mid].date;
+                const stamp = renderDates?.get(key)?.time ?? DateUtil.parse(key).getTime();
+                if (stamp < time) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+        const end = lowerBound(now.getTime() + 1);
+        const start7 = lowerBound(boundary(6));
+        const getRateVal = start => {
+            if (end - start < 2) return "-";
+            const first = records[start], last = records[end - 1];
+            const diff = MathUtil.diff(last.weight, first.weight);
+            const d = DateUtil.daysBetween(DateUtil.parse(first.date), DateUtil.parse(last.date));
+            if (d === 0) return "-";
+            const g = Math.round((diff / d) * 1000);
+            return `${g > 0 ? '+' : ''}${g}g / 일`;
+        };
+        const rate7 = getRateVal(start7);
+        const rate30 = getRateVal(lowerBound(boundary(29)));
+        const thisW = records.slice(start7, end);
+        const lastW = records.slice(lowerBound(boundary(13)), start7);
         let weeklyComp = "데이터 부족";
         if(thisW.length > 0 && lastW.length > 0) {
             const avgT = thisW.reduce((a,b)=>a+b.weight,0)/thisW.length;
@@ -7310,7 +7317,7 @@
             }
 
             for(let i=1; i<AppState.records.length; i++) {
-                const days = DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date));
+                const days = (recordDay(AppState.records[i].date) - recordDay(AppState.records[i-1].date)) / 86400000;
                 if(days >= 15) { flags.returnProdigal = true; break; }
             }
 
@@ -7318,10 +7325,8 @@
             holidays.forEach(h => {
                 const year = new Date().getFullYear();
                 const hDate = DateUtil.parse(`${year}-${h}`);
-                const around = AppState.records.filter(r => {
-                    const rd = DateUtil.parse(r.date);
-                    return Math.abs(DateUtil.daysBetween(rd, hDate)) <= 3;
-                });
+                const holiday = calendarStamp(hDate);
+                const around = AppState.records.filter(r => Math.abs(recordDay(r.date) - holiday) <= 3 * 86400000);
                 if(around.length >= 2) {
                     const gain = around[around.length-1].weight - around[0].weight;
                     if(gain < 0.5) flags.holidaySurvivor = true;

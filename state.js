@@ -1,5 +1,14 @@
 // state.js
 
+// noteMap의 순서를 지키면서 중간 배열 없이 필요한 노트만 수집합니다.
+const collectNotes = (state, favoritesOnly = false) => {
+    const notes = [];
+    for (const { note } of state.noteMap.values()) {
+        if (!favoritesOnly || state.favorites.has(note.id)) notes.push(note);
+    }
+    return notes;
+};
+
 export const CONSTANTS = {
     ITEM_TYPE: { FOLDER: 'folder', NOTE: 'note' },
     MODAL_TYPE: { PROMPT: 'prompt', CONFIRM: 'confirm', ALERT: 'alert' },
@@ -21,10 +30,10 @@ export const CONSTANTS = {
 
     // 가상 폴더 및 UI 관련 상수
     VIRTUAL_FOLDERS: {
-        ALL:    { id: 'all-notes-virtual-id', name: '모든 노트', displayName: '📚 모든 노트', icon: '📚', canAddNote: false, getNotes: (state) => Array.from(state.noteMap.values()).map(entry => entry.note) },
+        ALL:    { id: 'all-notes-virtual-id', name: '모든 노트', displayName: '📚 모든 노트', icon: '📚', canAddNote: false, getNotes: (state) => collectNotes(state) },
         // [수정] slice()를 제거하여 최근 10개가 아닌 전체 노트를 최신순으로 반환하도록 변경
-        RECENT: { id: 'recent-notes-virtual-id', name: '최근 노트', displayName: '🕒 최근 노트', icon: '🕒', canAddNote: false, isSortable: false, getNotes: (state) => Array.from(state.noteMap.values()).map(entry => entry.note).sort((a,b) => b.updatedAt - a.updatedAt) },
-        FAVORITES: { id: 'favorites-virtual-id', name: '즐겨찾기', displayName: '⭐ 즐겨찾기', icon: '⭐', canAddNote: false, isSortable: true, getNotes: (state) => Array.from(state.noteMap.values()).map(entry => entry.note).filter(note => state.favorites.has(note.id)) },
+        RECENT: { id: 'recent-notes-virtual-id', name: '최근 노트', displayName: '🕒 최근 노트', icon: '🕒', canAddNote: false, isSortable: false, getNotes: (state) => collectNotes(state).sort((a,b) => b.updatedAt - a.updatedAt) },
+        FAVORITES: { id: 'favorites-virtual-id', name: '즐겨찾기', displayName: '⭐ 즐겨찾기', icon: '⭐', canAddNote: false, isSortable: true, getNotes: (state) => collectNotes(state, true) },
         TRASH:  { id: 'trash-virtual-id', name: '휴지통', displayName: '🗑️ 휴지통', icon: '🗑️', canAddNote: false, isSortable: false, getNotes: (state) => state.trash }
     },
     CLASSES: {
@@ -221,6 +230,7 @@ export const setState = (newState) => {
     const trashJustUpdated = 'trash' in newState;
     const favoritesJustUpdated = 'favorites' in newState;
 
+    if (trashJustUpdated) recentTrashLookups.clear();
     Object.assign(state, newState);
 
     // [BUG FIX] folders가 변경되었다면, UI에 알리기(notify) 전에 noteMap을 먼저 재구축합니다.
@@ -263,11 +273,24 @@ const inferTrashItemType = (item) => {
     return null;
 };
 
+// 입력·비상 백업·렌더링에서 같은 항목을 반복 조회합니다. 유형별 마지막
+// 검색 위치(없음 포함)만 보관하며 휴지통 커밋 시 구독자 호출 전에 비웁니다.
+const recentTrashLookups = new Map();
 const _findInTrash = (id, expectedType = null) => {
+    if (!state.trash.length) return { item: null, index: -1 };
+    const last = recentTrashLookups.get(expectedType);
+    if (last && last.id === id && last.source === state.trash && last.length === state.trash.length) {
+        if (last.index < 0) return { item: null, index: -1 };
+        const item = state.trash[last.index];
+        if (item?.id === id && (!expectedType || inferTrashItemType(item) === expectedType)) {
+            return { item, index: last.index };
+        }
+    }
     const index = state.trash.findIndex(item => {
         if (!item || item.id !== id) return false;
         return !expectedType || inferTrashItemType(item) === expectedType;
     });
+    recentTrashLookups.set(expectedType, { id, index, source: state.trash, length: state.trash.length });
     return { item: index >= 0 ? state.trash[index] : null, index };
 };
 

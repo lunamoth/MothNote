@@ -63,6 +63,20 @@
         };
     }
 
+    // 현재 위치를 제외하고 7개까지 보존합니다. 정리가 필요할 때만 각 응답을
+    // 한 번씩 읽습니다. 같은 저장 시각은 기존 키 순서대로 처리합니다.
+    function trimLocationCaches(prefix, currentKey) {
+        const keys = Object.keys(localStorage).filter(key => key.startsWith(prefix) && key !== currentKey);
+        if (keys.length <= 7) return;
+        const entries = keys.map(key => {
+            let at = 0;
+            try { at = JSON.parse(localStorage.getItem(key))?.at || 0; } catch { /* 손상된 캐시 */ }
+            return { key, at };
+        });
+        entries.sort((a, b) => a.at - b.at);
+        for (let i = 0; i < entries.length - 7; i++) localStorage.removeItem(entries[i].key);
+    }
+
     const clearWeatherCaches = () => {
         try {
             localStorage.removeItem(CONFIG.WEATHER_DETAIL_CACHE_KEY);
@@ -3380,14 +3394,7 @@
         }
         function saveCache(record) {
           try {
-            const keys = Object.keys(localStorage).filter(key => key.startsWith(cachePrefix) && key !== cacheKey);
-            if (keys.length >= 8) {
-              const savedAt = key => {
-                try { return JSON.parse(localStorage.getItem(key))?.at || 0; } catch { return 0; }
-              };
-              keys.sort((a,b) => savedAt(a) - savedAt(b));
-              for (const key of keys.slice(0, keys.length - 7)) localStorage.removeItem(key);
-            }
+            trimLocationCaches(cachePrefix, cacheKey);
             let existing;
             try { existing = JSON.parse(localStorage.getItem(cacheKey)); } catch { /* Replace damaged data. */ }
             if (existing?.lat === LAT && existing?.lon === LON && existing.at > record.at && existing.at <= Date.now()) return;
@@ -4272,7 +4279,8 @@
       return same?w.start.slice(11,16)+'~'+w.end.slice(11,16):niceDate(dateOf(w.start))+' '+w.start.slice(11,16)+' ~ '+niceDate(dateOf(w.end))+' '+w.end.slice(11,16);
      }
      function rainTooltip(w){
-      return '직전 '+w.hours+'시간 누적 강수량'+(rainRange(w)?' ('+rainRange(w)+')':'')+': '+format(w.value,1,' mm')+
+      const range=rainRange(w);
+      return '직전 '+w.hours+'시간 누적 강수량'+(range?' ('+range+')':'')+': '+format(w.value,1,' mm')+
        (!finite(w.value)&&w.hours===3?' (일부 시간의 강수 자료 없음)':'');
      }
      function probTooltip(w){
@@ -4342,10 +4350,7 @@
          try { old=JSON.parse(localStorage.getItem(CACHE)||'null'); }
          catch { /* 손상된 캐시는 이번에 검증한 최신 응답으로 교체합니다. */ }
          if(!(old?.at>at&&old.at<=Date.now()))localStorage.setItem(CACHE,JSON.stringify({data,at,lat:LAT,lon:LON}));
-         const keys=Object.keys(localStorage).filter(k=>k.startsWith(CACHE_PREFIX)&&k!==CACHE);
-         const time=k=>{try{return JSON.parse(localStorage.getItem(k))?.at||0}catch{return 0}};
-         keys.sort((a,b)=>time(a)-time(b));
-         for(const key of keys.slice(0,Math.max(0,keys.length-7)))localStorage.removeItem(key);
+         trimLocationCaches(CACHE_PREFIX,CACHE);
         }catch{}
         showStatus('ok','업데이트 '+stamp(at)+' (현지 시각)');notice('');
        }catch(err){
@@ -4434,10 +4439,11 @@
      }
      function updateControls(){
       const i=state.days.indexOf(state.date),has=i>=0;$('prev').disabled=!has||i===0;$('next').disabled=!has||i>=state.days.length-1;$('today').disabled=!has;
-      $('nowScroll').disabled=!has||!state.availableHours.some(h=>dateOf(h.t)===todayLocal());
+      const today=todayLocal();
+      $('nowScroll').disabled=!has||!state.availableHours.some(h=>dateOf(h.t)===today);
       $('backScroll').disabled=!has;$('forwardScroll').disabled=!has;
       root.querySelectorAll('[data-span],[data-step],[data-view]').forEach(b=>{const name=b.hasAttribute('data-span')?'span':b.hasAttribute('data-step')?'step':'view';b.setAttribute('aria-pressed',String(String(state[name])===b.dataset[name]));b.disabled=!has||(name==='span'&&b.dataset.span==='2'&&i===state.days.length-1)});
-      if(has){$('dateLabel').textContent=dayText(state.date);$('selectedBadge').textContent=state.date===todayLocal()?'오늘 선택':state.date===state.days[1]?'내일 선택':'선택한 날짜';}
+      if(has){$('dateLabel').textContent=dayText(state.date);$('selectedBadge').textContent=state.date===today?'오늘 선택':state.date===state.days[1]?'내일 선택':'선택한 날짜';}
      }
      const windName=d=>finite(d)?['북','북동','동','남동','남','남서','서','북서'][Math.round(((d%360)+360)%360/45)%8]+'풍':'—';
      const windArrow=d=>finite(d)?'<svg class="wind-arrow" viewBox="0 0 24 24" aria-hidden="true" style="transform:rotate('+(((d%360)+360)%360)+'deg)"><path d="M12 2 19 21l-7-5-7 5Z" fill="currentColor"/></svg>':'—';
@@ -4505,7 +4511,8 @@
       const {edges,rules}=timelineGeometry(hours,W,measured),x=i=>(edges[i]+edges[i+1])/2,colWidth=i=>edges[i+1]-edges[i];
       let svg='<svg viewBox="0 0 '+W+' '+H+'" data-column-edges="'+edges.join(',')+'" width="100%" height="'+H+'" preserveAspectRatio="none" role="img" aria-label="시간별 기온, 체감온도와 전날 같은 시각 기온의 비교 그래프"><defs><linearGradient id="tempFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="var(--chart-area-top)" stop-opacity=".22"/><stop offset="100%" stop-color="var(--chart-area-bottom)" stop-opacity=".01"/></linearGradient></defs>';
       // First paint all column backgrounds, then their shared right-edge dividers.
-      hours.forEach((h,i)=>{const current=h.t.slice(0,13)===nowLocal().slice(0,13),selected=h.t===state.inspected;if(i%2===1||current||selected)svg+='<rect '+(selected?'class="selected-graph-column" data-selected-time="'+h.t+'" ':'')+'x="'+edges[i]+'" y="0" width="'+colWidth(i)+'" height="'+H+'" fill="'+(selected?'var(--chart-selected)':current?'var(--chart-now)':'var(--chart-alternate)')+'"/>'});
+      const chartHour=nowLocal().slice(0,13);
+      hours.forEach((h,i)=>{const current=h.t.slice(0,13)===chartHour,selected=h.t===state.inspected;if(i%2===1||current||selected)svg+='<rect '+(selected?'class="selected-graph-column" data-selected-time="'+h.t+'" ':'')+'x="'+edges[i]+'" y="0" width="'+colWidth(i)+'" height="'+H+'" fill="'+(selected?'var(--chart-selected)':current?'var(--chart-now)':'var(--chart-alternate)')+'"/>'});
       const hovered=hours.findIndex(h=>h.t===state.hovered&&h.t!==state.inspected);
       svg+='<rect class="hover-graph-column" x="'+(hovered>=0?edges[hovered]:0)+'" y="0" width="'+colWidth(Math.max(0,hovered))+'" height="'+H+'" fill="var(--chart-hover)" fill-opacity=".22" visibility="'+(hovered>=0?'visible':'hidden')+'" pointer-events="none"/>';
       hours.forEach((h,i)=>{const {width,color}=rules[i],xx=edges[i+1]-width/2;svg+='<line class="timeline-vertical-rule" data-column="'+i+'" x1="'+xx+'" x2="'+xx+'" y1="0" y2="'+H+'" stroke="'+color+'" stroke-width="'+width+'" vector-effect="non-scaling-stroke"/>'});
@@ -4656,8 +4663,8 @@
       if(!finite(a)&&!finite(b)&&!finite(c))svg+='<text x="'+cx+'" y="'+(H/2)+'" text-anchor="middle" fill="var(--chart-missing)" font-size="22.5">—</text>';
       });return svg+'</svg>';
      }
-     function cell(h,i,extra,content,title=''){
-      const now=h.t.slice(0,13)===nowLocal().slice(0,13);
+     function cell(currentHour,h,i,extra,content,title=''){
+      const now=h.t.slice(0,13)===currentHour;
       return '<div class="cell '+extra+(i>0&&h.hour===0?' day-start':i>0&&h.hour===12?' noon-start':'')+columnEndClass(state.availableHours,i)+(i%2===1?' alternate-column':'')+(now?' now':'')+'" data-column-time="'+h.t+'"'+(title?' title="'+esc(title)+'"':'')+'>'+content+'</div>';
      }
      function temperatureComparison(h){
@@ -4704,52 +4711,58 @@
       syncReadingSelection();
       applyHoveredColumn(state.hovered,true);
      }
-     function currentSample(hours){
-      const n=nowLocal(),hour=Number(n.slice(11,13));
-      return hours.filter(h=>dateOf(h.t)===dateOf(n)&&h.hour<=hour).at(-1)||null;
+     function currentSample(hours,n=nowLocal()){
+      const day=dateOf(n),hour=hourOf(n);
+      for(let i=hours.length-1;i>=0;i--){
+       if(hours[i].hour<=hour&&dateOf(hours[i].t)===day)return hours[i];
+      }
+      return null;
      }
      function renderDetails({reset=false}={}){
       if(!state.data||!state.date)return;
       const i=state.days.indexOf(state.date),dates=state.days.slice(i,i+state.span),hours=dates.flatMap(d=>hoursFor(d).filter(h=>h.hour%state.step===0).map(h=>withPrecipitationWindow(h,state.step)));
       hoverColumns=null;
-      state.availableHours=hours;state.hovered=null;const sample=currentSample(hours);$('previousKey').hidden=state.view==='table';
+      state.availableHours=hours;state.hovered=null;const local=nowLocal(),currentHour=local.slice(0,13),sample=currentSample(hours,local);
+      // 표와 고정 머리글에 동일한 시각과 설명을 적용합니다. 반복 시각도 행별 자료를 유지합니다.
+      const tooltips=hours.map(h=>hourTooltip(h));
+      $('previousKey').hidden=state.view==='table';
       if(!hours.length){hideReadingBar();$('timeNavigator').hidden=true;$('details').innerHTML='<div class="empty"><b>선택한 날짜의 예보가 없습니다.</b></div>';$('inspect').classList.add('hidden');updateControls();return}
       const old=$('timeline')?.scrollLeft||0;
       let labs='<div class="days-row">날짜</div><div class="times-row">시각</div><div class="weather-row">날씨</div>',rows='',col=1;
       for(const d of dates){const count=hours.filter(h=>dateOf(h.t)===d).length;if(!count)continue;const t=dayTemps(d);rows+='<div class="daygroup '+(d===state.date?'selected':'')+'" style="grid-column:'+col+' / span '+count+'"><span class="daygroup-content"><span class="date-pill">'+niceDate(d)+' '+weekday(d)+'</span><span class="range">최저 <b class="low">'+temp(t.min)+'</b> · 최고 <b class="high">'+temp(t.max)+'</b></span></span></div>';col+=count}
-      rows+=hours.map((h,i)=>{const current=h.t.slice(0,13)===nowLocal().slice(0,13),reference=!current&&sample?.t===h.t;return '<button type="button" data-hour="'+h.t+'" class="cell time-cell'+(i>0&&h.hour===0?' day-start':i>0&&h.hour===12?' noon-start':'')+columnEndClass(hours,i)+(i%2===1?' alternate-column':'')+(current?' now current-time':reference?' current-reference':'')+'" aria-pressed="false"'+(current?' aria-current="time"':'')+' title="'+esc(hourTooltip(h)+(reference?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':''))+'" aria-label="'+esc(dayText(dateOf(h.t))+' '+h.hour+'시 상세 예보')+'">'+String(h.hour).padStart(2,'0')+'시</button>'}).join('');
-      rows+=hours.map((h,i)=>cell(h,i,'weather-cell'+wxTone(h.weather_code),icon(h.weather_code,h.is_day===null?h.hour>=6&&h.hour<18:h.is_day===1)+'<span class="condition-label">'+esc(wxName(h.weather_code))+'</span>',wxName(h.weather_code))).join('');
+      rows+=hours.map((h,i)=>{const current=h.t.slice(0,13)===currentHour,reference=!current&&sample?.t===h.t;return '<button type="button" data-hour="'+h.t+'" class="cell time-cell'+(i>0&&h.hour===0?' day-start':i>0&&h.hour===12?' noon-start':'')+columnEndClass(hours,i)+(i%2===1?' alternate-column':'')+(current?' now current-time':reference?' current-reference':'')+'" aria-pressed="false"'+(current?' aria-current="time"':'')+' title="'+esc(tooltips[i]+(reference?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':''))+'" aria-label="'+esc(dayText(dateOf(h.t))+' '+h.hour+'시 상세 예보')+'">'+String(h.hour).padStart(2,'0')+'시</button>'}).join('');
+      rows+=hours.map((h,i)=>cell(currentHour,h,i,'weather-cell'+wxTone(h.weather_code),icon(h.weather_code,h.is_day===null?h.hour>=6&&h.hour<18:h.is_day===1)+'<span class="condition-label">'+esc(wxName(h.weather_code))+'</span>',wxName(h.weather_code))).join('');
       if(state.view!=='table'){labs+='<div class="graph-row chart-label"><b><span>기온</span><i class="sample" aria-hidden="true"></i></b><b class="feel-label"><span>체감온도</span><i class="sample feels" aria-hidden="true"></i></b><b class="previous-label"><span>전날 기온</span><i class="sample previous" aria-hidden="true"></i></b><div class="temperature-axis" aria-hidden="true"></div></div>';rows+='<div class="chart-area">'+chart(hours)+'</div>'}
-      if(state.view==='table'){labs+='<div class="actual-row"><span>기온<small>°C</small></span></div><div class="feels-row"><span>체감온도<small>°C</small></span></div>';rows+=hours.map((h,i)=>cell(h,i,'actual-value',temp(h.temperature_2m),fullTemp(h.temperature_2m))).join('')+hours.map((h,i)=>cell(h,i,'feels-value',temp(h.apparent_temperature),fullTemp(h.apparent_temperature))).join('')}
+      if(state.view==='table'){labs+='<div class="actual-row"><span>기온<small>°C</small></span></div><div class="feels-row"><span>체감온도<small>°C</small></span></div>';rows+=hours.map((h,i)=>cell(currentHour,h,i,'actual-value',temp(h.temperature_2m),fullTemp(h.temperature_2m))).join('')+hours.map((h,i)=>cell(currentHour,h,i,'feels-value',temp(h.apparent_temperature),fullTemp(h.apparent_temperature))).join('')}
       if(state.view!=='graph'){
       labs+='<div class="precip-row" title="직전 '+state.step+'시간 누적 강수량"><span>강수량<small>mm · '+state.step+'시간</small></span></div><div class="prob-row" title="'+(state.step===3?'직전 3시간 내 시간별 강수확률의 최대값':'직전 1시간 강수확률')+'"><span>강수확률<small>'+(state.step===3?'3시간 최대 (%)':'%')+'</small></span></div><div class="humidity-row"><span>습도<small>%</small></span></div><div class="wind-row"><span>바람<small>m/s</small></span></div>';
-      rows+=hours.map((h,i)=>{const rain=precipitationWindow(h),v=rain.value;return cell(h,i,'precip-cell'+(v>0?' wet':v===0?' quiet':''),decimalMetric(v),rainTooltip(rain))}).join('');
-      rows+=hours.map((h,i)=>{const rain=precipitationWindow(h),v=rain.probability;return cell(h,i,'prob-cell'+probabilityClass(v),probabilityValue(v),probTooltip(rain))}).join('');
-      rows+=hours.map((h,i)=>cell(h,i,'humid-cell',finite(h.relative_humidity_2m)?percent(h.relative_humidity_2m):'<span class="missing-value" title="예보 자료 없음">—</span>')).join('');
-      rows+=hours.map((h,i)=>cell(h,i,'wind-cell'+(finite(h.wind_speed_10m)&&h.wind_speed_10m>=9?' wind-strong':''),windArrow(h.wind_direction_10m)+'<span class="wind-desc">'+windName(h.wind_direction_10m)+'</span><strong>'+decimalMetric(h.wind_speed_10m)+'</strong><span class="wind-strength">'+(finite(h.wind_speed_10m)?windLevel(h.wind_speed_10m):'—')+'</span>',windName(h.wind_direction_10m)+' '+format(h.wind_speed_10m,1,' m/s'))).join('');
+      rows+=hours.map((h,i)=>{const rain=precipitationWindow(h),v=rain.value;return cell(currentHour,h,i,'precip-cell'+(v>0?' wet':v===0?' quiet':''),decimalMetric(v),rainTooltip(rain))}).join('');
+      rows+=hours.map((h,i)=>{const rain=precipitationWindow(h),v=rain.probability;return cell(currentHour,h,i,'prob-cell'+probabilityClass(v),probabilityValue(v),probTooltip(rain))}).join('');
+      rows+=hours.map((h,i)=>cell(currentHour,h,i,'humid-cell',finite(h.relative_humidity_2m)?percent(h.relative_humidity_2m):'<span class="missing-value" title="예보 자료 없음">—</span>')).join('');
+      rows+=hours.map((h,i)=>cell(currentHour,h,i,'wind-cell'+(finite(h.wind_speed_10m)&&h.wind_speed_10m>=9?' wind-strong':''),windArrow(h.wind_direction_10m)+'<span class="wind-desc">'+windName(h.wind_direction_10m)+'</span><strong>'+decimalMetric(h.wind_speed_10m)+'</strong><span class="wind-strength">'+(finite(h.wind_speed_10m)?windLevel(h.wind_speed_10m):'—')+'</span>',windName(h.wind_direction_10m)+' '+format(h.wind_speed_10m,1,' m/s'))).join('');
       }
       const longWeather=hours.some(h=>wxName(h.weather_code).split(/\s+/).length>=3);
       const precipDigits=decimalColumnDigits(hours.map(h=>precipitationWindow(h).value));
       const windDigits=decimalColumnDigits(hours.map(h=>h.wind_speed_10m));
       $('details').innerHTML='<div class="detail-wrap'+(longWeather?' long-hour-weather':'')+'"><div class="rowlabels" aria-hidden="true">'+labs+'<div style="height:16px;border:0"></div></div><div id="timeline" class="timeline" tabindex="0" aria-label="가로 스크롤 가능한 설정 위치의 시간별 예보"><div class="grid" style="--n:'+hours.length+';--precip-digits:'+precipDigits+';--wind-digits:'+windDigits+'">'+rows+'</div></div></div>';
-      const actual=hours.find(h=>h.t===state.inspected),cur=hours.find(h=>h.t.slice(0,13)===nowLocal().slice(0,13)),closest=hours.filter(h=>dateOf(h.t)===todayLocal()&&h.hour<=Number(nowLocal().slice(11,13))).at(-1),def=state.date===todayLocal()?(cur||closest||hours[0]):hours[0];
+      const actual=hours.find(h=>h.t===state.inspected),cur=hours.find(h=>h.t.slice(0,13)===currentHour),def=state.date===dateOf(local)?(cur||sample||hours[0]):hours[0];
       selectedHour(actual||def);
       const timeline=$('timeline');
-      buildReadingHeader();
+      buildReadingHeader(currentHour,sample,tooltips);
       timeline.addEventListener('scroll',()=>{updateScrollButtons();scheduleReadingBar()},{passive:true});
       if(!reset)timeline.scrollLeft=old;
-      else if(state.date===todayLocal()&&def){requestAnimationFrame(()=>{if($('timeline')===timeline)scrollToHour(def.t,false)})}
+      else if(state.date===dateOf(local)&&def){requestAnimationFrame(()=>{if($('timeline')===timeline)scrollToHour(def.t,false)})}
       else timeline.scrollLeft=0;
       $('detailHint').textContent='↔ 가로 스크롤 · 수치 클릭으로 해당 시각 강조 · 세로 스크롤 시 날짜·시각 고정'+(state.step===3?' · 강수량: 직전 3시간 누적 · 강수확률: 3시간 내 시간별 최대값':' · 00~23시 전체 예보');
       updateControls();requestAnimationFrame(()=>{updateScrollButtons();scheduleReadingBar()})
      }
      let readingFrame=0;
      function hideReadingBar(){$('readingBar').hidden=true}
-     function buildReadingHeader(){
-      const hours=state.availableHours,sample=currentSample(hours);
+     function buildReadingHeader(currentHour,sample,tooltips){
+      const hours=state.availableHours;
       $('readingGrid').innerHTML=hours.map((h,i)=>{
-       const selected=h.t===state.inspected,current=h.t.slice(0,13)===nowLocal().slice(0,13),reference=!current&&sample?.t===h.t;
-       return '<button type="button" class="reading-hour'+(i>0&&h.hour===0?' reading-boundary':'')+columnEndClass(hours,i)+(i%2===1?' alternate-column':'')+(current?' reading-current':reference?' reading-reference':'')+'" data-reading-time="'+h.t+'" aria-pressed="'+selected+'"'+(current?' aria-current="time"':'')+' title="'+esc(hourTooltip(h)+(reference?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':''))+'" aria-label="'+esc(dayText(dateOf(h.t))+' '+h.hour+'시 '+wxName(h.weather_code)+' 기온 '+fullTemp(h.temperature_2m)+' 상세 예보')+'"><span class="reading-date">'+niceDate(dateOf(h.t))+' ('+weekday(dateOf(h.t))+')</span><span class="reading-time-line"><strong>'+String(h.hour).padStart(2,'0')+'시</strong></span><span class="reading-condition">'+icon(h.weather_code,h.is_day===null?h.hour>=6&&h.hour<18:h.is_day===1)+'<span class="reading-temp">'+fullTemp(h.temperature_2m)+'</span></span></button>';
+       const selected=h.t===state.inspected,current=h.t.slice(0,13)===currentHour,reference=!current&&sample?.t===h.t;
+       return '<button type="button" class="reading-hour'+(i>0&&h.hour===0?' reading-boundary':'')+columnEndClass(hours,i)+(i%2===1?' alternate-column':'')+(current?' reading-current':reference?' reading-reference':'')+'" data-reading-time="'+h.t+'" aria-pressed="'+selected+'"'+(current?' aria-current="time"':'')+' title="'+esc(tooltips[i]+(reference?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':''))+'" aria-label="'+esc(dayText(dateOf(h.t))+' '+h.hour+'시 '+wxName(h.weather_code)+' 기온 '+fullTemp(h.temperature_2m)+' 상세 예보')+'"><span class="reading-date">'+niceDate(dateOf(h.t))+' ('+weekday(dateOf(h.t))+')</span><span class="reading-time-line"><strong>'+String(h.hour).padStart(2,'0')+'시</strong></span><span class="reading-condition">'+icon(h.weather_code,h.is_day===null?h.hour>=6&&h.hour<18:h.is_day===1)+'<span class="reading-temp">'+fullTemp(h.temperature_2m)+'</span></span></button>';
       }).join('');
       scheduleReadingBar();
      }
@@ -4763,15 +4776,16 @@
      function updateReadingBar(){
       const tl=$('timeline'),wrap=$('details').querySelector('.detail-wrap'),first=$('details').querySelector('.time-cell'),labels=$('details').querySelector('.rowlabels');
       if(!tl||!wrap||!first||!labels){hideReadingBar();return}
-      const wr=wrap.getBoundingClientRect(),tr=tl.getBoundingClientRect(),hr=first.getBoundingClientRect(),lr=labels.getBoundingClientRect();
+      const wr=wrap.getBoundingClientRect(),hr=first.getBoundingClientRect();
       // Avoid covering the real time header, footer or other content.
       if(hr.bottom>0||wr.bottom<124||wr.width<1){hideReadingBar();return}
       const bar=$('readingBar'),sc=$('readingScroll'),grid=$('readingGrid'),mainGrid=tl.querySelector('.grid');
       if(!mainGrid){hideReadingBar();return}
+      const lr=labels.getBoundingClientRect(),measured=measureTimeline(mainGrid,mainGrid,false);
+      const width=mainGrid.getBoundingClientRect().width;
       bar.style.left=wr.left+'px';bar.style.width=wr.width+'px';
       bar.style.setProperty('--reading-label',lr.width+'px');
-      const measured=measureTimeline(mainGrid,mainGrid,false);
-      grid.style.width=mainGrid.getBoundingClientRect().width+'px';
+      grid.style.width=width+'px';
       grid.style.gridTemplateColumns=measured?measured.edges.slice(1).map((end,i)=>(end-measured.edges[i])+'px').join(' '):'repeat('+state.availableHours.length+',minmax(0,1fr))';
       bar.hidden=false;
       if(Math.abs(sc.scrollLeft-tl.scrollLeft)>.5)sc.scrollLeft=tl.scrollLeft;
@@ -4908,7 +4922,7 @@
      $('prev').addEventListener('click',()=>selectDate(state.days[state.days.indexOf(state.date)-1]));
      $('next').addEventListener('click',()=>selectDate(state.days[state.days.indexOf(state.date)+1]));
      $('today').addEventListener('click',()=>selectDate(state.days[0]));
-     $('nowScroll').addEventListener('click',()=>{const n=nowLocal(),h=state.availableHours.filter(h=>dateOf(h.t)===todayLocal()&&h.hour<=Number(n.slice(11,13))).at(-1);if(h){selectedHour(h);scrollToHour(h.t)}});
+     $('nowScroll').addEventListener('click',()=>{const h=currentSample(state.availableHours);if(h){selectedHour(h);scrollToHour(h.t)}});
      for(const [id,dir] of [['backScroll',-1],['forwardScroll',1]])$(id).addEventListener('click',()=>{const tl=$('timeline');if(tl)tl.scrollBy({left:dir*tl.clientWidth*.85,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})});
      $('help').addEventListener('click',()=>$('guide').showModal());$('closeGuide').addEventListener('click',()=>$('guide').close());$('guide').addEventListener('click',e=>{if(e.target===$('guide')){const r=$('guide').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)$('guide').close()}});
      $('iconLegend').innerHTML=[[0,true],[0,false],[2,true],[3,true],[45,true],[63,true],[73,true],[81,true],[95,true]].map(([c,d])=>'<div>'+icon(c,d)+'<span>'+(!d?'맑음(밤)':wxName(c))+'</span></div>').join('');
@@ -4977,13 +4991,15 @@
       const now=nowLocal().slice(0,13);
       if(now===lastMarkedHour)return;
       lastMarkedHour=now;
-      const sample=currentSample(state.availableHours);
+      const sample=currentSample(state.availableHours,now);
+      const titles=new Map();
+      for(const h of state.availableHours)if(!titles.has(h.t))titles.set(h.t,hourTooltip(h));
       for(const [selector,timeKey,curClass,refClass] of [['#details [data-hour]','hour','current-time','current-reference'],['#readingGrid [data-reading-time]','readingTime','reading-current','reading-reference']]){
        root.querySelectorAll(selector).forEach(b=>{
-        const t=b.dataset[timeKey],cur=t.slice(0,13)===now,ref=!cur&&sample?.t===t,h=state.availableHours.find(h=>h.t===t);
+        const t=b.dataset[timeKey],cur=t.slice(0,13)===now,ref=!cur&&sample?.t===t;
         b.classList.toggle(curClass,cur);b.classList.toggle(refClass,ref);if(cur)b.setAttribute('aria-current','time');else b.removeAttribute('aria-current');
         if(timeKey==='hour')b.classList.toggle('now',cur);
-        if(h)b.title=hourTooltip(h)+(ref?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':'');
+        if(titles.has(t))b.title=titles.get(t)+(ref?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':'');
        });
       }
       $('details').querySelectorAll('[data-column-time]').forEach(c=>c.classList.toggle('now',c.dataset.columnTime.slice(0,13)===now));
