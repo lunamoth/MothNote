@@ -1284,7 +1284,17 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             allLogs.sort((a, b) => b.date - a.date);
             let html = '<div class="timeline-container">';
-            html += allLogs.map((log, index) => this.getTimelineItem(log, index)).join('');
+            // 날짜순으로 정렬된 연속 기록은 날짜 표기를 공유합니다. 다음 렌더에서는 현지 시간대를 다시 읽습니다.
+            const formatter = new Intl.DateTimeFormat('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' });
+            let lastTime, label;
+            html += allLogs.map(log => {
+                const time = log.date.getTime();
+                if (lastTime !== time) {
+                    label = formatter.format(time);
+                    lastTime = time;
+                }
+                return this.getTimelineItem(log, label);
+            }).join('');
             html += '</div>';
             this.elements.appContent.innerHTML = html;
         },
@@ -1752,8 +1762,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 </div>`;
         },
 
-        getTimelineItem(log, index) {
-            const dateStr = log.date.toLocaleDateString('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' });
+        getTimelineItem(log, dateStr) {
             const status = log.isCompleted ? '완료! 🎉' : '진행중...';
             const safeName = this.escapeHTML(log.habit.name);
             return `

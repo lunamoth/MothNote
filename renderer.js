@@ -411,8 +411,11 @@ const updatePinDivider = (listElement, items) => {
 
 const renderList = (listElement, items, type) => {
     const fragment = document.createDocumentFragment();
+    // 현재 표시 중인 목록만 색인합니다. 전체 교체 시 이전 행과 색인은 함께 해제됩니다.
+    const rows = new Map();
     items.forEach((item, index) => {
         const row = createListItemElement(item, type);
+        rows.set(item.id, row);
         if (index >= 32) row.classList.add('defer-layout');
         fragment.appendChild(row);
     });
@@ -421,6 +424,7 @@ const renderList = (listElement, items, type) => {
     if (type === CONSTANTS.ITEM_TYPE.NOTE) {
         updatePinDivider(listElement, items);
     }
+    return rows;
 };
 
 export const renderFolders = () => {
@@ -560,6 +564,7 @@ const patchMovedActiveNote = (previous, items) => {
     if (to >= 32) row.classList.add('defer-layout');
     noteList.insertBefore(row, from < to ? target.nextSibling : target);
     source.remove();
+    previous.rows.set(id, row);
     // 32번째 경계를 넘을 때 기존 행 중 한 행만 지연 레이아웃 대상이 바뀝니다.
     if (from < 32 && to >= 32) noteList.children[31 + offset].classList.remove('defer-layout');
     if (from >= 32 && to < 32) noteList.children[32 + offset].classList.add('defer-layout');
@@ -596,6 +601,7 @@ const patchSavedNoteRows = (previous, items) => {
         const replacement = createListItemElement(items[i], CONSTANTS.ITEM_TYPE.NOTE);
         if (i >= 32) replacement.classList.add('defer-layout');
         row.replaceWith(replacement);
+        previous.rows.set(items[i].id, replacement);
     }
     return true;
 };
@@ -651,6 +657,7 @@ export const renderNotes = () => {
         return item.type === CONSTANTS.ITEM_TYPE.NOTE || 'title' in item || 'content' in item;
     };
 
+    const displayedRows = lastNoteList?.items === sortedNotes ? lastNoteList.rows : null;
     const activeEditorOwnsUnsavedDraft = state.isDirty
         && state.dirtyNoteId
         && state.activeNoteId === state.dirtyNoteId;
@@ -660,13 +667,17 @@ export const renderNotes = () => {
         && editorBoundNoteId === state.activeNoteId
         && (activeEditorOwnsUnsavedDraft || document.activeElement === noteTitleInput
             || document.activeElement === noteContentTextarea)
-        && !sortedNotes.some(item => item.id === state.activeNoteId)) {
+        && !(displayedRows ? displayedRows.has(state.activeNoteId)
+            : sortedNotes.some(item => item.id === state.activeNoteId))) {
         const editedNote = sourceNotes.find(item => item.id === state.activeNoteId);
         if (editedNote) sortedNotes = [editedNote, ...sortedNotes];
     }
-    const activeNoteIsSelectable = !state.activeNoteId || sortedNotes.some(item => (
-        item?.id === state.activeNoteId && isSelectableRenderedNote(item)
-    ));
+    // 검색에서 편집 중인 노트를 임시로 앞에 붙였으면 원래 색인으로 판정하지 않습니다.
+    const activeNoteIsSelectable = !state.activeNoteId || (
+        displayedRows && lastNoteList.items === sortedNotes && !viewData.isTrashView
+            ? displayedRows.has(state.activeNoteId) && state.noteMap.has(state.activeNoteId)
+            : sortedNotes.some(item => item?.id === state.activeNoteId && isSelectableRenderedNote(item))
+    );
     if (state.activeNoteId
         && !activeNoteIsSelectable
         && !activeEditorOwnsUnsavedDraft) {
@@ -686,19 +697,15 @@ export const renderNotes = () => {
         && lastNoteList.folderId === state.activeFolderId && lastNoteList.favorites === state.favorites
         && lastNoteList.searchTerm === state.searchTerm && !state.renamingItemId && !lastNoteList.renaming) {
         if (lastNoteList.active !== state.activeNoteId) {
-            noteList.querySelector('.item-list-entry.active')?.classList.remove(CONSTANTS.CLASSES.ACTIVE);
-            if (state.activeNoteId) {
-                const id = CSS.escape(state.activeNoteId);
-                noteList.querySelector(`.item-list-entry[data-id="${id}"]`)?.classList.add(CONSTANTS.CLASSES.ACTIVE);
-            }
+            lastNoteList.rows.get(lastNoteList.active)?.classList.remove(CONSTANTS.CLASSES.ACTIVE);
+            lastNoteList.rows.get(state.activeNoteId)?.classList.add(CONSTANTS.CLASSES.ACTIVE);
             lastNoteList.active = state.activeNoteId;
         }
     } else {
-        if (!patchSavedNoteRows(lastNoteList, sortedNotes)) {
-            renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
-        }
+        const rows = patchSavedNoteRows(lastNoteList, sortedNotes)
+            ? lastNoteList.rows : renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
         lastNoteList = {
-            items: sortedNotes, folderId: state.activeFolderId, active: state.activeNoteId,
+            rows, items: sortedNotes, folderId: state.activeFolderId, active: state.activeNoteId,
             renaming: state.renamingItemId, favorites: state.favorites, searchTerm: state.searchTerm
         };
     }
@@ -850,12 +857,29 @@ export const renderEditor = async () => {
     }
 };
 
+// 저장 후에는 폴더 배열과 즐겨찾기 집합이 새 객체여도 표시값이 같을 수 있습니다.
+// 기존 폴더 순서와 이름, 개수, 선택 상태가 모두 같고 상호 작용 중이 아닐 때만 재사용합니다.
+const canReuseFolderRows = previous => {
+    if (!previous || !state.isPerformingOperation || previous.renamingItemId || state.renamingItemId
+        || previous.activeFolderId !== state.activeFolderId || previous.dateFilter !== state.dateFilter
+        || previous.totalNoteCount !== state.totalNoteCount || previous.favorites.size !== state.favorites.size
+        || previous.trash.length !== state.trash.length || previous.folders.length !== state.folders.length
+        || folderList.contains(document.activeElement)) return false;
+    for (let i = 0; i < state.folders.length; i++) {
+        const old = previous.folders[i];
+        const folder = state.folders[i];
+        if (!old || !folder || old.id !== folder.id || old.name !== folder.name
+            || old.displayName !== folder.displayName || old.notes?.length !== folder.notes?.length) return false;
+    }
+    return !folderList.querySelector('.dragging, .drag-over-indicator, .drop-target, .ripple, [contenteditable="true"]');
+};
+
 let folderInputs;
 export const renderAll = async () => {
-    const inputs = [state.folders, state.trash, state.favorites, state.totalNoteCount,
-        state.activeFolderId, state.dateFilter, state.renamingItemId];
-    if (!folderInputs || inputs.some((value, index) => value !== folderInputs[index])) {
-        renderFolders();
+    const { folders, trash, favorites, totalNoteCount, activeFolderId, dateFilter, renamingItemId } = state;
+    const inputs = { folders, trash, favorites, totalNoteCount, activeFolderId, dateFilter, renamingItemId };
+    if (!folderInputs || Object.keys(inputs).some(key => inputs[key] !== folderInputs[key])) {
+        if (!canReuseFolderRows(folderInputs)) renderFolders();
         folderInputs = inputs;
     }
     renderNotes();

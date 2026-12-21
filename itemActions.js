@@ -1832,6 +1832,10 @@ async function saveCurrentNoteDraft() {
         // 현재 dirty 상태가 방금 저장한 노트의 것일 때만 저장 완료로 정리합니다.
         // activeNoteId가 이미 바뀐 상태에서도 다른 노트의 변경 플래그를 건드리지 않습니다.
         if (!state.dirtyNoteId || state.dirtyNoteId === noteIdToSave) {
+            // 탭 전환·blur로 먼저 저장한 경우 대기 중인 자동 저장 콜백을 남기지 않습니다.
+            // 실패·추가 입력·다른 노트의 초안은 위 분기에서 기존 저장 절차를 유지합니다.
+            clearTimeout(autoSaveTimer);
+            autoSaveTimer = null;
             setState({ isDirty: false, dirtyNoteId: null });
         }
         // setState()는 동기 구독 렌더를 실행합니다. 검색 중 저장된 노트가 결과에서 빠지면

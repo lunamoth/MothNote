@@ -7299,26 +7299,30 @@
         if(AppState.records.length > 1) {
             if(Math.abs(s.current - AppState.settings.goal1) < 0.01) flags.sniper = true;
 
-            for(let i=1; i<AppState.records.length; i++) {
-                const diff = Math.abs(MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight));
-                if(diff >= 1.5) {
-                    const days = DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date));
-                    if(days === 1) { flags.rollerCoaster = true; break; }
+            // 같은 날짜 간격과 체중 변화를 여러 배지가 공유합니다. 빠진 날짜에서 연속 기록을 끊고,
+            // 정체기 종료 조건은 변화가 발생하기 직전까지의 연속 일수로 판단합니다.
+            let stableDays = 1;
+            for (let i = 1; i < AppState.records.length; i++) {
+                const prev = AppState.records[i - 1], curr = AppState.records[i];
+                const days = (recordDay(curr.date) - recordDay(prev.date)) / 86400000;
+                if (days >= 15) flags.returnProdigal = true;
+                if (days !== 1) {
+                    stableDays = 1;
+                    continue;
                 }
-            }
-
-            if(AppState.records.length >= 7) {
-                for(let i=6; i<AppState.records.length; i++) {
-                    const slice = AppState.records.slice(i-6, i+1);
-                    const diffs = [];
-                    for(let j=1; j<slice.length; j++) diffs.push(Math.abs(MathUtil.diff(slice[j].weight, slice[j-1].weight)));
-                    if(isConsecutiveDailyRecordRange(slice) && diffs.every(d => d <= 0.1)) { flags.equanimity = true; break; }
+                const change = MathUtil.diff(curr.weight, prev.weight);
+                if (Math.abs(change) >= 1.5) flags.rollerCoaster = true;
+                if (prev.weight - curr.weight >= 1.0) flags.bigStep = true;
+                // MathUtil.diff는 소수 첫째 자리로 반올림하므로 0.2 미만은 0.1 이하입니다.
+                if (Math.abs(change) < 0.2) {
+                    if (++stableDays >= 7) flags.equanimity = true;
+                    continue;
                 }
-            }
-
-            for(let i=1; i<AppState.records.length; i++) {
-                const days = (recordDay(AppState.records[i].date) - recordDay(AppState.records[i-1].date)) / 86400000;
-                if(days >= 15) { flags.returnProdigal = true; break; }
+                if (stableDays >= 7 && -change >= Number.EPSILON) flags.plateauBreak = true;
+                if (stableDays >= 7 && -change >= 0.5) flags.plateauMaster = true;
+                if (stableDays >= 14 && -change >= 0.2) flags.plateauDestroyer = true;
+                if (stableDays >= 4 && -change >= 0.8) flags.whoosh = true;
+                stableDays = 1;
             }
 
             const holidays = ['12-25', '01-01', '01-29', '10-06']; 
@@ -7339,8 +7343,6 @@
             flags.weekendRuler = flags.weekendVictory;
             flags.weekendSniper = fridayToMonday.some(change => change < 0);
             
-            flags.plateauBreak = hasConsecutivePlateauBreak(AppState.records, 7);
-
             const bmiStart = calculateBmi(AppState.settings.startWeight);
             flags.bmiBreak = s.bmi >= CONFIG.BMI.UNDER
                 && Object.values(CONFIG.BMI).some(threshold =>
@@ -7381,8 +7383,6 @@
                 flags.fatDestroyer = true;
             }
 
-            flags.plateauMaster = hasConsecutivePlateauBreak(AppState.records, 7, 0.5);
-
             if(longestRecordingRun >= 90) flags.recordMaster = true;
 
             if(s.max - s.current >= 10) flags.reborn = true;
@@ -7404,16 +7404,7 @@
                 if(rec && MathUtil.diff(rec.weight, s.current) >= 4) flags.weightExpert = true;
             }
 
-            flags.plateauDestroyer = hasConsecutivePlateauBreak(AppState.records, 14, 0.2);
-
             if(longestRecordingRun >= 180) flags.iconOfConstancy = true;
-
-            for(let i=1; i<AppState.records.length; i++) {
-                const days = DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date));
-                if(days === 1 && AppState.records[i-1].weight - AppState.records[i].weight >= 1.0) {
-                    flags.bigStep = true; break;
-                }
-            }
 
             let localMin = 999;
             let rebound = false;
@@ -7465,8 +7456,6 @@
                  const w14 = recs14.map(r => r.weight);
                  if(isConsecutiveDailyRecordRange(recs14) && MathUtil.diff(MathUtil.max(w14), MathUtil.min(w14)) <= 0.6) flags.parking = true;
             }
-
-            flags.whoosh = hasConsecutivePlateauBreak(AppState.records, 4, 0.8);
 
             if(longestRecordingRun >= 30) flags.fullMoon = true;
 

@@ -147,12 +147,17 @@
     );
 
     // 위치의 현지 날짜는 PC의 시간대와 다를 수 있습니다.
+    let localDateZone, localDateFormatter;
     function getWeatherLocalDate(timestamp, timezone) {
         if (!Number.isFinite(timestamp) || typeof timezone !== 'string' || !timezone) return null;
         try {
-            const parts = new Intl.DateTimeFormat('en-CA', {
-                timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit'
-            }).formatToParts(timestamp);
+            if (localDateZone !== timezone) {
+                localDateFormatter = new Intl.DateTimeFormat('en-CA', {
+                    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit'
+                });
+                localDateZone = timezone;
+            }
+            const parts = localDateFormatter.formatToParts(timestamp);
             const part = type => parts.find(item => item.type === type)?.value;
             return `${part('year')}-${part('month')}-${part('day')}`;
         } catch { return null; }
@@ -4894,16 +4899,32 @@
      }
      $('dailyScroll').addEventListener('scroll',updateDailyScroll,{passive:true});
      for(const [id,dir] of [['earlierDays',-1],['laterDays',1]])$(id).addEventListener('click',()=>{const el=$('dailyScroll');el.scrollBy({left:dir*el.clientWidth*.7,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})});
+     // 시간 버튼은 가로 한 줄에 시각순으로 놓입니다. 경계 칸의 실제 좌표를 읽어
+     // 소수점 배율에서도 중앙점이 보이는 처음과 끝을 찾습니다.
+     const buttonsByTimeline=new WeakMap();
+     function visibleHours(tl){
+      let buttons=buttonsByTimeline.get(tl);
+      if(!buttons){buttons=tl.querySelectorAll('[data-hour]');buttonsByTimeline.set(tl,buttons)}
+      const left=tl.getBoundingClientRect().left,right=left+tl.clientWidth;
+      function boundary(test){
+       let lo=0,hi=buttons.length;
+       while(lo<hi){
+        const mid=(lo+hi)>>>1;
+        if(test(buttons[mid].getBoundingClientRect()))hi=mid;else lo=mid+1;
+       }
+       return lo;
+      }
+      let start=boundary(r=>(r.left+r.right)/2>=left),end=boundary(r=>(r.left+r.right)/2>right);
+      if(start>=end){start=boundary(r=>r.right>left);end=boundary(r=>r.left>=right)}
+      return start<end?[buttons[start].dataset.hour,buttons[end-1].dataset.hour]:[];
+     }
      function updateScrollButtons(){
       const tl=$('timeline'),nav=$('timeNavigator');nav.hidden=!tl;
       if(!tl)return;
       $('backScroll').disabled=tl.scrollLeft<=1;
       $('forwardScroll').disabled=tl.scrollLeft+tl.clientWidth>=tl.scrollWidth-1;
       // Display only hours whose cell centers are visible; tolerate extremely narrow viewports.
-      const rect=tl.getBoundingClientRect(),buttons=[...tl.querySelectorAll('[data-hour]')];
-      let visible=buttons.filter(b=>{const r=b.getBoundingClientRect(),mid=(r.left+r.right)/2;return mid>=rect.left&&mid<=rect.left+tl.clientWidth});
-      if(!visible.length)visible=buttons.filter(b=>{const r=b.getBoundingClientRect();return r.right>rect.left&&r.left<rect.left+tl.clientWidth});
-      const first=visible[0]?.dataset.hour,last=visible.at(-1)?.dataset.hour;
+      const [first,last]=visibleHours(tl);
       const hm=t=>t.slice(11,13)+'시',dt=t=>niceDate(dateOf(t))+' ('+weekday(dateOf(t))+')';
       const range=first?(first===last?dt(first)+' '+hm(first):dateOf(first)===dateOf(last)?dt(first)+' '+hm(first)+' ~ '+hm(last):dt(first)+' '+hm(first)+' ~ '+dt(last)+' '+hm(last)):'—';
       if($('visibleRange').textContent!==range)$('visibleRange').textContent=range;
