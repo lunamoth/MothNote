@@ -1139,13 +1139,14 @@ document.addEventListener('DOMContentLoaded', () => {
             // 월간 화면에서 정렬·통계 계산은 날짜마다 달라지지 않습니다.
             // 완료율/연속 기록순 정렬을 28~31회 반복하면 기록이 많을 때 렌더링이 크게 지연됩니다.
             const visibleHabits = this.getFilteredHabits();
+            const todayKey = this.getDateString(new Date());
             let startDayOffset = firstDayOfMonth.getDay();
             for (let i = 0; i < startDayOffset; i++) { html += `<div class="calendar-day other-month"></div>`; }
             
             for (let i = 1; i <= lastDayOfMonth.getDate(); i++) {
                 const loopDate = new Date(year, month, i);
                 const dateStr = this.getDateString(loopDate);
-                const isToday = this.getDateString(new Date()) === dateStr;
+                const isToday = todayKey === dateStr;
                 const habitsForDay = visibleHabits.filter(habit => this.isHabitCountableOnDate(habit, loopDate));
                 
                 const dayOfWeek = loopDate.getDay();
@@ -1282,7 +1283,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 this.renderEmptyState('timeline');
                 return;
             }
-            allLogs.sort((a, b) => b.date - a.date);
+            allLogs.sort((a, b) => b.date.getTime() - a.date.getTime());
             let html = '<div class="timeline-container">';
             // 날짜순으로 정렬된 연속 기록은 날짜 표기를 공유합니다. 다음 렌더에서는 현지 시간대를 다시 읽습니다.
             const formatter = new Intl.DateTimeFormat('ko-KR', { year: 'numeric', month: 'long', day: 'numeric' });
@@ -2723,23 +2724,30 @@ document.addEventListener('DOMContentLoaded', () => {
                     const activeHabits = this.state.habits.filter(h => !h.isArchived);
                     if (activeHabits.length === 0) return false;
                     
-                    const allLogDates = activeHabits.flatMap(h => Object.keys(h.logs)
-                        .filter(dateStr => {
-                            const date = this.parseDateString(dateStr);
-                            return !Number.isNaN(date.getTime()) && this.isHabitWithinTrackingRange(h, date);
-                        }));
-                    if (allLogDates.length === 0) return false;
-
-                    const monthsToCheck = new Set(allLogDates.map(d => d.substring(0, 7)));
+                    // 월 후보만 필요합니다. 같은 달의 로그를 중복 보관하지 않고,
+                    // 습관 생성일/오늘은 한 번씩 구해 과거 로그마다 다시 만들지 않습니다.
+                    const today = this.normalizeLocalDate(new Date());
+                    if (!today) return false;
+                    const createdDates = new Map(activeHabits.map(habit => [habit, this.getHabitCreatedLocalDate(habit)]));
+                    const monthsToCheck = new Set();
+                    for (const habit of activeHabits) {
+                        const createdDate = createdDates.get(habit);
+                        if (!createdDate) continue;
+                        for (const dateStr of Object.keys(habit.logs)) {
+                            const month = dateStr.substring(0, 7);
+                            if (monthsToCheck.has(month)) continue;
+                            const date = this.normalizeLocalDate(this.parseDateString(dateStr));
+                            if (date && date >= createdDate && date <= today) monthsToCheck.add(month);
+                        }
+                    }
                     
                     for (const monthStr of monthsToCheck) {
                         const [year, month] = monthStr.split('-').map(Number);
                         const firstDay = new Date(year, month - 1, 1);
                         const lastDay = new Date(year, month, 0);
-                        const today = this.normalizeLocalDate(new Date());
-                        if (!today || lastDay > today) continue;
+                        if (lastDay > today) continue;
                         const hasFullObservationWindow = activeHabits.some(habit => {
-                            const createdDate = this.getHabitCreatedLocalDate(habit);
+                            const createdDate = createdDates.get(habit);
                             return createdDate && createdDate <= firstDay;
                         });
                         if (!hasFullObservationWindow) continue;
@@ -2749,14 +2757,18 @@ document.addEventListener('DOMContentLoaded', () => {
 
                         for (let d = new Date(firstDay); d <= lastDay; d.setDate(d.getDate() + 1)) {
                             const dateStr = this.getDateString(d);
-                            const habitsForDay = activeHabits.filter(h => this.isHabitCountableOnDate(h, d));
-                            opportunityCount += habitsForDay.length;
-                            if (habitsForDay.length > 0) {
-                                if (!habitsForDay.every(h => this.isHabitCompletedOn(h, dateStr))) {
+                            const targetDate = this.normalizeLocalDate(d);
+                            for (const habit of activeHabits) {
+                                const createdDate = createdDates.get(habit);
+                                if (!targetDate || !createdDate || !(targetDate >= createdDate && targetDate <= today)
+                                    || !this.isHabitForDate(habit, targetDate)) continue;
+                                opportunityCount++;
+                                if (!this.isHabitCompletedOn(habit, dateStr)) {
                                     isMonthPerfect = false;
-                                    break; 
+                                    break;
                                 }
                             }
+                            if (!isMonthPerfect) break;
                         }
                         if (isMonthPerfect && opportunityCount > 0) return true;
                     }

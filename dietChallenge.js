@@ -470,6 +470,22 @@
         return date ? calendarStamp(date) : NaN;
     };
 
+    // 정제된 기록은 날짜순이며 YYYY-MM-DD 형식입니다. 기간의 양 끝을
+    // 이진 탐색하고, 해당 범위만 복사합니다(양쪽 날짜 포함).
+    const getRecordDateRange = (records, startKey, endKey, getKey = record => record.date) => {
+        const boundary = (key, inclusive) => {
+            let lo = 0, hi = records.length;
+            while (lo < hi) {
+                const mid = lo + Math.floor((hi - lo) / 2);
+                const date = getKey(records[mid]);
+                if (date < key || (inclusive && date === key)) lo = mid + 1;
+                else hi = mid;
+            }
+            return lo;
+        };
+        return records.slice(boundary(startKey, false), boundary(endKey, true));
+    };
+
     const isNextCalendarDay = (previousRecord, currentRecord) => {
         if (!previousRecord || !currentRecord) return false;
         // 현지 자정의 시각 차이가 아니라 달력 날짜끼리 비교해 서머타임 전환도 유지합니다.
@@ -3151,7 +3167,7 @@
             if(diff >= 0.4) {
                 const spikeDay = DateUtil.parse(AppState.records[i].date).getDay();
                 for(let j=i+1; j<Math.min(i+7, AppState.records.length); j++) {
-                    if (DateUtil.daysBetween(DateUtil.parse(AppState.records[i].date), DateUtil.parse(AppState.records[j].date)) >= 7) break;
+                    if (recordDay(AppState.records[j].date) - recordDay(AppState.records[i].date) >= 7 * 86400000) break;
                     if(AppState.records[j].weight <= AppState.records[i-1].weight) {
                         const recoveryDay = DateUtil.parse(AppState.records[j].date).getDay();
                         recoveries.push({ spike: spikeDay, recovery: recoveryDay });
@@ -3255,7 +3271,7 @@
             let maxLoss30 = -999;
             let bestPeriod = '';
             for(let i=30; i<AppState.records.length; i++) {
-                if (DateUtil.daysBetween(DateUtil.parse(AppState.records[i-30].date), DateUtil.parse(AppState.records[i].date)) !== 30) continue;
+                if (recordDay(AppState.records[i].date) - recordDay(AppState.records[i-30].date) !== 30 * 86400000) continue;
                 const prev = AppState.records[i-30];
                 const curr = AppState.records[i];
                 const diff = MathUtil.diff(prev.weight, curr.weight);
@@ -3885,7 +3901,7 @@
             // 기록에는 시각이 없으므로 현지 날짜 문자열로 양쪽 경계일을 포함합니다.
             const startKey = DateUtil.format(startDate);
             const endKey = DateUtil.format(endDate);
-            const recs = AppState.records.filter(record => record.date >= startKey && record.date <= endKey);
+            const recs = getRecordDateRange(AppState.records, startKey, endKey);
             if (recs.length < 2) return null;
             const avgW = recs.reduce((a,b) => a+b.weight, 0) / recs.length;
             const loss = MathUtil.diff(recs[0].weight, recs[recs.length-1].weight);
@@ -7325,17 +7341,19 @@
                 stableDays = 1;
             }
 
-            const holidays = ['12-25', '01-01', '01-29', '10-06']; 
-            holidays.forEach(h => {
-                const year = new Date().getFullYear();
-                const hDate = DateUtil.parse(`${year}-${h}`);
-                const holiday = calendarStamp(hDate);
-                const around = AppState.records.filter(r => Math.abs(recordDay(r.date) - holiday) <= 3 * 86400000);
-                if(around.length >= 2) {
-                    const gain = around[around.length-1].weight - around[0].weight;
-                    if(gain < 0.5) flags.holidaySurvivor = true;
+            const holidays = ['12-25', '01-01', '01-29', '10-06'];
+            const year = new Date().getFullYear();
+            for (const h of holidays) {
+                const holiday = calendarStamp(DateUtil.parse(`${year}-${h}`));
+                // 날짜 경계만 이진 탐색하고 기존의 달력 일자 차이를 유지합니다.
+                // 시간대 변경으로 날짜가 보정되는 경우에도 기존 recordDay 값을 사용합니다.
+                const around = getRecordDateRange(AppState.records,
+                    holiday - 3 * 86400000, holiday + 3 * 86400000, record => recordDay(record.date));
+                if (around.length >= 2 && around[around.length - 1].weight - around[0].weight < 0.5) {
+                    flags.holidaySurvivor = true;
+                    break;
                 }
-            });
+            }
 
             const { fridayToMonday, saturdayDefended } = s.weekendWeightChanges;
             flags.weekendDef = saturdayDefended;
@@ -7360,10 +7378,7 @@
                     || MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight) < 0.5) continue;
 
                 for (let j=i+1; j<AppState.records.length; j++) {
-                    const recoveryDays = DateUtil.daysBetween(
-                        DateUtil.parse(AppState.records[i].date),
-                        DateUtil.parse(AppState.records[j].date)
-                    );
+                    const recoveryDays = (recordDay(AppState.records[j].date) - recordDay(AppState.records[i].date)) / 86400000;
                     if (recoveryDays > 3) break;
                     if (recoveryDays > 0 && AppState.records[j].weight <= AppState.records[i-1].weight) {
                         flags.ottogi = true;

@@ -22,13 +22,13 @@ const sanitizeObjectForPrototypePollution = (obj) => {
         }
     }
 
-    // 객체의 모든 속성에 대해 재귀적으로 정제 함수를 호출합니다.
-    for (const key in obj) {
-        if (Object.prototype.hasOwnProperty.call(obj, key)) {
-            const value = obj[key];
-            if (value !== null && typeof value === 'object') {
-                removedUnsafeKey = sanitizeObjectForPrototypePollution(value) || removedUnsafeKey;
-            }
+    // 저장소/JSON의 자체 열거 가능 키만 순회합니다. 상속 속성은 기존에도
+    // 검사 대상이 아니며, 위험 키 3개의 자체 속성 검사는 위에서 그대로 수행합니다.
+    // 배열의 인덱스와 정상 레코드마다 for-in/hasOwnProperty를 반복하지 않습니다.
+    for (const key of Object.keys(obj)) {
+        const value = obj[key];
+        if (value !== null && typeof value === 'object') {
+            removedUnsafeKey = sanitizeObjectForPrototypePollution(value) || removedUnsafeKey;
         }
     }
     return removedUnsafeKey;

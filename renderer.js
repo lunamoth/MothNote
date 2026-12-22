@@ -14,6 +14,10 @@ import { setSanitizedHtml } from './sanitizer.js';
 
 // [수정] marked 모듈을 저장할 변수를 선언합니다. 한 번 로드하면 재사용합니다.
 let markedModule = null;
+// 현재 미리보기의 파싱 결과만 보관합니다. 매번 새 DOM에 기존 정제 정책을
+// 적용하며, 거대한 HTML은 별도로 캐시하지 않습니다.
+let lastParsedPreview = null;
+const MAX_CACHED_PREVIEW_LENGTH = 512 * 1024;
 // 비동기 Markdown 파서 로딩 중 다른 노트로 이동했을 때, 늦게 끝난 이전 렌더가
 // 현재 미리보기를 덮어쓰지 못하도록 렌더 세대 번호를 추적합니다.
 let renderEditorRevision = 0;
@@ -746,6 +750,7 @@ export const renderEditor = async () => {
     if (!activeNote) {
         editorBoundNoteId = null;
         lastTextStatistics = null;
+        lastParsedPreview = null;
         editorContainer.style.display = 'none';
         placeholderContainer.style.display = 'flex';
         const placeholderIcon = document.getElementById(CONSTANTS.EDITOR.DOM_IDS.placeholderIcon);
@@ -814,11 +819,25 @@ export const renderEditor = async () => {
                 const contentForPreview = editorContentForActiveNote.startsWith('\uFEFF')
                     ? editorContentForActiveNote.slice(1)
                     : editorContentForActiveNote;
-                setSanitizedHtml(noteContentView, marked.parse(contentForPreview));
+                let parsedHtml;
+                if (lastParsedPreview?.id === activeNoteIdAtStart
+                    && lastParsedPreview.content === contentForPreview) {
+                    parsedHtml = lastParsedPreview.html;
+                } else {
+                    lastParsedPreview = null;
+                    parsedHtml = marked.parse(contentForPreview);
+                    if (typeof parsedHtml === 'string'
+                        && contentForPreview.length <= MAX_CACHED_PREVIEW_LENGTH
+                        && parsedHtml.length <= MAX_CACHED_PREVIEW_LENGTH) {
+                        lastParsedPreview = { id: activeNoteIdAtStart, content: contentForPreview, html: parsedHtml };
+                    }
+                }
+                setSanitizedHtml(noteContentView, parsedHtml);
             } catch (error) {
                 // 깊게 중첩된 Markdown은 파서에서 예외를 발생시킬 수 있습니다.
                 // 이전 노트의 미리보기를 남기거나 통계 갱신까지 중단하지 않고,
                 // 현재 본문을 textContent로 표시해 원문의 HTML이 실행되지 않게 합니다.
+                lastParsedPreview = null;
                 console.error('Markdown preview failed. Displaying the current note as plain text.', error);
                 const errorMessage = document.createElement('p');
                 errorMessage.className = 'markdown-preview-error';
@@ -829,12 +848,15 @@ export const renderEditor = async () => {
             }
         } else {
             // 실패 시 사용자에게 알림 (getMarkedParser 내부에서 처리)
+            lastParsedPreview = null;
             noteContentView.replaceChildren();
             const errorMessage = document.createElement('p');
             errorMessage.className = 'markdown-preview-error';
             errorMessage.textContent = '미리보기 기능을 로드하는 데 실패했습니다.';
             noteContentView.appendChild(errorMessage);
         }
+    } else {
+        lastParsedPreview = null;
     }
     
     const { DOM_IDS } = CONSTANTS.EDITOR;

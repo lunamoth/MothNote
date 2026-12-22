@@ -230,7 +230,7 @@ export const setState = (newState) => {
     const trashJustUpdated = 'trash' in newState;
     const favoritesJustUpdated = 'favorites' in newState;
 
-    if (trashJustUpdated) recentTrashLookups.clear();
+    if (trashJustUpdated) trashLookups.clear();
     Object.assign(state, newState);
 
     // [BUG FIX] folders가 변경되었다면, UI에 알리기(notify) 전에 noteMap을 먼저 재구축합니다.
@@ -273,25 +273,42 @@ const inferTrashItemType = (item) => {
     return null;
 };
 
-// 입력·비상 백업·렌더링에서 같은 항목을 반복 조회합니다. 유형별 마지막
-// 검색 위치(없음 포함)만 보관하며 휴지통 커밋 시 구독자 호출 전에 비웁니다.
-const recentTrashLookups = new Map();
+// 커밋된 휴지통 배열은 다음 setState({ trash })까지 읽기 전용입니다.
+// 작거나 조회가 드문 휴지통은 기존 선형 탐색을 유지하고, 큰 목록에서 서로 다른
+// ID 조회가 반복될 때만 유형별 색인을 만듭니다. 최초 일치 우선순위도 유지합니다.
+const trashLookups = new Map();
 const _findInTrash = (id, expectedType = null) => {
-    if (!state.trash.length) return { item: null, index: -1 };
-    const last = recentTrashLookups.get(expectedType);
-    if (last && last.id === id && last.source === state.trash && last.length === state.trash.length) {
-        if (last.index < 0) return { item: null, index: -1 };
-        const item = state.trash[last.index];
-        if (item?.id === id && (!expectedType || inferTrashItemType(item) === expectedType)) {
-            return { item, index: last.index };
-        }
+    const trash = state.trash;
+    if (!trash.length) return { item: null, index: -1 };
+    let lookup = trashLookups.get(expectedType);
+    if (!lookup || lookup.source !== trash || lookup.length !== trash.length) {
+        lookup = { source: trash, length: trash.length, queries: 0, last: null, indices: null };
+        trashLookups.set(expectedType, lookup);
     }
-    const index = state.trash.findIndex(item => {
-        if (!item || item.id !== id) return false;
-        return !expectedType || inferTrashItemType(item) === expectedType;
-    });
-    recentTrashLookups.set(expectedType, { id, index, source: state.trash, length: state.trash.length });
-    return { item: index >= 0 ? state.trash[index] : null, index };
+    const matches = item => item && item.id === id
+        && (!expectedType || inferTrashItemType(item) === expectedType);
+    let index;
+    if (lookup.indices) {
+        // Map은 NaN을 동일 키로 취급하지만 기존 strict equality는 그렇지 않습니다.
+        index = id === id ? (lookup.indices.get(id) ?? -1) : -1;
+    } else if (lookup.last?.id === id
+        && (lookup.last.index < 0 || matches(trash[lookup.last.index]))) {
+        index = lookup.last.index;
+    } else if (++lookup.queries >= 4 && trash.length >= 64) {
+        const indices = new Map();
+        for (let i = 0; i < trash.length; i++) {
+            const item = trash[i];
+            if (item && (!expectedType || inferTrashItemType(item) === expectedType)
+                && !indices.has(item.id)) indices.set(item.id, i);
+        }
+        lookup.indices = indices;
+        lookup.last = null;
+        index = id === id ? (indices.get(id) ?? -1) : -1;
+    } else {
+        index = trash.findIndex(matches);
+        lookup.last = { id, index };
+    }
+    return { item: index >= 0 ? trash[index] : null, index };
 };
 
 const _findInVirtualFolders = (id) => {
