@@ -987,6 +987,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 입력·저장·자정 이후의 호출은 항상 다시 계산합니다.
                 this._renderCalculationCache = {
                     stats: new Map(), createdDates: new Map(), countableDates: new Map(),
+                    dateStrings: new Map(), parsedDates: new Map(),
                     today: this.normalizeLocalDate(new Date()), heatmap: null
                 };
                 try {
@@ -1547,14 +1548,10 @@ document.addEventListener('DOMContentLoaded', () => {
             };
 
             let mostMissedHabit = null;
-            if (activeHabits.length > 0) {
-                const missedCounts = activeHabits.map(habit => ({
-                    habit,
-                    missed: this.getMissedCount(habit, startDate, endDate)
-                })).sort((a, b) => b.missed - a.missed);
-                if (missedCounts[0].missed > 0) {
-                    mostMissedHabit = missedCounts[0];
-                }
+            // 최대값 한 개만 필요합니다. 동률이면 원래 안정 정렬처럼 먼저 나온 습관을 유지합니다.
+            for (const habit of activeHabits) {
+                const missed = this.getMissedCount(habit, startDate, endDate);
+                if (missed > (mostMissedHabit?.missed ?? 0)) mostMissedHabit = { habit, missed };
             }
             
             let bestPerfHTML = `<div class="stat-item"><span>🥇 최고 성과 습관</span><span>-</span></div>`;
@@ -2211,15 +2208,27 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         
         // ----- UTILITY & HELPERS (LOCAL TIME BASED) -----
-        getDateString: (date) => {
+        getDateString(date) {
+            // 습관마다 반복되는 달력 날짜 표기를 같은 동기 렌더에서만 재사용합니다.
+            const cache = this._renderCalculationCache?.dateStrings;
+            const key = cache && date.getTime();
+            if (cache?.has(key)) return cache.get(key);
             const year = date.getFullYear();
             const month = String(date.getMonth() + 1).padStart(2, '0');
             const day = String(date.getDate()).padStart(2, '0');
-            return `${year}-${month}-${day}`;
+            const value = `${year}-${month}-${day}`;
+            if (cache && cache.size < 4096 && Number.isFinite(key)) cache.set(key, value);
+            return value;
         },
-        parseDateString: (dateStr) => {
+        parseDateString(dateStr) {
+            const cache = this._renderCalculationCache?.parsedDates;
+            const cached = cache?.get(dateStr);
+            if (cached !== undefined) return new Date(cached);
             const [year, month, day] = dateStr.split('-').map(Number);
-            return new Date(year, month - 1, day);
+            const date = new Date(year, month - 1, day);
+            // Date는 호출자가 변경할 수 있으므로 객체 대신 시각만 저장합니다.
+            if (cache && cache.size < 4096 && dateStr.length <= 32) cache.set(dateStr, date.getTime());
+            return date;
         },
         normalizeLocalDate(date) {
             const normalized = date instanceof Date ? new Date(date.getTime()) : new Date(date);

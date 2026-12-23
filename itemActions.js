@@ -1692,14 +1692,26 @@ export const preserveUnchangedEditorTitle = (storedTitle, editorTitle) => {
 // textarea.value는 CRLF와 단독 CR을 LF로 정규화합니다. 본문을 변경하지 않고
 // 제목만 수정한 경우에는 화면에 보이는 값이 같더라도 원본 줄바꿈을 저장해야 합니다.
 // 본문이 실제로 바뀐 경우에는 사용자가 편집한 textarea 값을 그대로 사용합니다.
+// 저장된 본문은 자동 저장 전까지 여러 입력 이벤트에서 동일합니다. 최대 한 건의
+// 정규화된 표시값만 보관해 CRLF 가져오기 노트의 전체 본문 변환을 반복하지 않습니다.
+const MAX_CACHED_EDITOR_CONTENT = 512 * 1024;
+let lastNormalizedEditorContent = null;
 export const preserveUnchangedEditorContent = (storedContent, editorContent) => {
     const current = String(editorContent ?? '');
+    if (lastNormalizedEditorContent?.source !== storedContent) lastNormalizedEditorContent = null;
     if (typeof storedContent !== 'string') return current;
     if (storedContent === current) return storedContent;
     // CRLF → LF 변환은 길이를 늘리지 않습니다.
     if (current.length > storedContent.length) return current;
-    if (!storedContent.includes('\r')) return current;
-    return storedContent.replace(/\r\n?/g, '\n') === current ? storedContent : current;
+    if (lastNormalizedEditorContent) {
+        return lastNormalizedEditorContent.normalized === current ? storedContent : current;
+    }
+    const normalized = storedContent.includes('\r')
+        ? storedContent.replace(/\r\n?/g, '\n') : storedContent;
+    if (storedContent.length <= MAX_CACHED_EDITOR_CONTENT) {
+        lastNormalizedEditorContent = { source: storedContent, normalized };
+    }
+    return normalized === current ? storedContent : current;
 };
 
 export function saveCurrentNoteIfChanged() {

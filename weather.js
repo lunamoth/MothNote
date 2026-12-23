@@ -506,11 +506,22 @@
 
     // API의 오프셋 없는 ISO 시각은 조회 위치의 벽시계 시각입니다.
     // UTC를 계산용 좌표계로만 사용해 PC의 DST/시간대 보정을 적용하지 않습니다.
+    // API의 동일 시간별 시각을 여러 경보·차트에서 반복해서 읽습니다.
+    // PC 시간대와 독립적인 표준 벽시계 형식만 제한된 크기로 재사용합니다.
+    const wallTimeCache = new Map();
     function parseWeatherWallTime(value) {
-        if (typeof value !== 'string' || !value.trim()) return NaN;
+        if (typeof value !== 'string') return NaN;
+        const cached = wallTimeCache.get(value);
+        if (cached !== undefined) return cached;
         const text = value.trim();
+        if (!text) return NaN;
         const local = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(text);
-        return Date.parse(local ? `${text}Z` : text);
+        const result = Date.parse(local ? `${text}Z` : text);
+        if (local && value.length <= 32) {
+            if (wallTimeCache.size >= 2048) wallTimeCache.clear();
+            wallTimeCache.set(value, result);
+        }
+        return result;
     }
 
     function formatTime(dateString, includeSeconds = false) {
@@ -1693,12 +1704,16 @@
         for (let n = 0; n < hours; n += 1) {
             if (parseWeatherWallTime(hourly.time[startIndex + n]) !== first + n * 3600000) return false;
         }
-        return fields.every(field => Array.isArray(hourly[field])
-            && Array.from({ length: hours }, (_, n) => hourly[field][startIndex + n])
-                .every(value => {
-                    const number = toFiniteNumber(value);
-                    return number !== null && (field !== 'weather_code' || Object.hasOwn(CONFIG.WMO_MAP, number));
-                }));
+        // 검사만을 위한 임시 배열을 만들지 않고 결측값이 발견되면 즉시 종료합니다.
+        return fields.every(field => {
+            const values = hourly[field];
+            if (!Array.isArray(values)) return false;
+            for (let n = 0; n < hours; n += 1) {
+                const number = toFiniteNumber(values[startIndex + n]);
+                if (number === null || (field === 'weather_code' && !Object.hasOwn(CONFIG.WMO_MAP, number))) return false;
+            }
+            return true;
+        });
     }
 
     function hasCompleteForecastWindow(hourly, currentTime, fields, hours) {
@@ -2515,8 +2530,13 @@
 
     // --- WEATHER EFFECTS ---
     function setupWeatherEffectsCanvas() {
-        DOM.weatherEffectsCanvas.width = window.innerWidth;
-        DOM.weatherEffectsCanvas.height = window.innerHeight;
+        const canvas = DOM.weatherEffectsCanvas;
+        const width = window.innerWidth, height = window.innerHeight;
+        // 같은 크기의 resize 알림은 Canvas 초기화/입자 재생성을 일으키지 않습니다.
+        if (canvas.width === width && canvas.height === height) return false;
+        if (canvas.width !== width) canvas.width = width;
+        if (canvas.height !== height) canvas.height = height;
+        return true;
     }
 
     function Particle(effectType, colors) {
@@ -5098,7 +5118,11 @@
         });
         DOM.closeModalButton.onclick = () => DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS);
         window.onclick = event => { if (event.target === DOM.hourlyModal) DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS); };
-        window.addEventListener('resize', () => { setupWeatherEffectsCanvas(); if (_appState.weatherEffect.currentEffectType) { startWeatherEffect(_appState.weatherEffect.currentEffectType); } });
+        window.addEventListener('resize', () => {
+            if (setupWeatherEffectsCanvas() && _appState.weatherEffect.currentEffectType) {
+                startWeatherEffect(_appState.weatherEffect.currentEffectType);
+            }
+        });
         window.addEventListener('message', (event) => { if (event.origin !== window.location.origin || event.source !== window.parent) { console.warn('Blocked a message from an untrusted source:', event.origin); return; } if (event.data && event.data.type === 'setTheme') { applyTheme(event.data.theme === 'dark' ? 'dark' : 'light'); } });
         DOM.forecastContainer.addEventListener('click', event => { const card = getClosestElement(event.target, '.weather-card'); if (card?.dataset.dateStr && card.dataset.dayName && card.dataset.monthDay) { renderHourlyDataInModal(card.dataset.dateStr, card.dataset.dayName, card.dataset.monthDay); } });
         let refreshTimer = null;

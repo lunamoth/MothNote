@@ -472,18 +472,29 @@
 
     // 정제된 기록은 날짜순이며 YYYY-MM-DD 형식입니다. 기간의 양 끝을
     // 이진 탐색하고, 해당 범위만 복사합니다(양쪽 날짜 포함).
-    const getRecordDateRange = (records, startKey, endKey, getKey = record => record.date) => {
-        const boundary = (key, inclusive) => {
-            let lo = 0, hi = records.length;
-            while (lo < hi) {
-                const mid = lo + Math.floor((hi - lo) / 2);
-                const date = getKey(records[mid]);
-                if (date < key || (inclusive && date === key)) lo = mid + 1;
-                else hi = mid;
-            }
-            return lo;
-        };
-        return records.slice(boundary(startKey, false), boundary(endKey, true));
+    const getRecordDateBoundary = (records, key, inclusive, getKey = record => record.date) => {
+        let lo = 0, hi = records.length;
+        while (lo < hi) {
+            const mid = lo + Math.floor((hi - lo) / 2);
+            const date = getKey(records[mid]);
+            if (date < key || (inclusive && date === key)) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
+    };
+    const getRecordDateRange = (records, startKey, endKey, getKey = record => record.date) =>
+        records.slice(getRecordDateBoundary(records, startKey, false, getKey),
+            getRecordDateBoundary(records, endKey, true, getKey));
+
+    // 날짜순으로 정제된 기록의 현지 자정 시각을 사용합니다. 문자열 비교로
+    // 바꾸지 않아 시간대·DST·종료일 시각에 대한 기존 포함 기준을 유지합니다.
+    const getRecordLocalTime = record =>
+        renderDates?.get(record.date)?.time ?? DateUtil.parse(record.date).getTime();
+
+    const getRecordsInLocalRange = (records, start, end) => {
+        const from = start.getTime(), to = end.getTime();
+        if (!Number.isFinite(from) || !Number.isFinite(to) || from > to) return [];
+        return getRecordDateRange(records, from, to, getRecordLocalTime);
     };
 
     const isNextCalendarDay = (previousRecord, currentRecord) => {
@@ -4245,10 +4256,7 @@
         const cutoff = new Date(today);
         cutoff.setDate(cutoff.getDate() - (safeDays - 1));
 
-        return AppState.records.filter(r => {
-            const recordDate = DateUtil.parse(r.date);
-            return recordDate >= cutoff && recordDate <= today;
-        });
+        return getRecordsInLocalRange(AppState.records, cutoff, today);
     }
 
     // 마지막 측정이 오래됐으면 현재 체중을 알 수 없습니다. 추세 계산에 사용한
@@ -5238,10 +5246,7 @@
             end = DateUtil.parse(AppState.customEnd); end.setHours(23,59,59,999);
         }
         
-        return AppState.records.filter(r => {
-            const d = DateUtil.parse(r.date);
-            return d >= start && d <= end;
-        });
+        return getRecordsInLocalRange(AppState.records, start, end);
     }
 
     function createChartConfig(type, data, options, colors) {
@@ -6754,14 +6759,17 @@
         // 유효한 기록은 YYYY-MM-DD 형식입니다. 표시할 달의 기록만 해석하고
         // 전체 배열에서의 위치를 보존해 월 첫날도 전월 기록과 비교합니다.
         const monthPrefix = DateUtil.format(firstDay).slice(0, -2);
-        AppState.records.forEach((r, index) => {
-            if (!r.date.startsWith(monthPrefix)) return;
+        const from = getRecordDateBoundary(AppState.records, monthPrefix + '01', false);
+        const to = getRecordDateBoundary(AppState.records, monthPrefix + '31', true);
+        for (let index = from; index < to; index++) {
+            const r = AppState.records[index];
+            if (!r.date.startsWith(monthPrefix)) continue;
             const rd = DateUtil.parse(r.date);
             if (rd.getFullYear() === year && rd.getMonth() === month) {
                 dayMap[rd.getDate()] = r.weight;
                 if (!indexByDate.has(r.date)) indexByDate.set(r.date, index);
             }
-        });
+        }
 
         // [수정됨] onclick, onchange 제거 및 클래스 기반으로 변경
         let html = `<div class="calendar-header">

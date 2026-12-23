@@ -193,9 +193,14 @@ const notify = () => {
     });
 };
 
+// 폴더와 노트는 같은 커밋에서 색인을 갱신합니다. 중복 ID가 있는 방어적
+// 경로에서도 기존 findIndex와 마찬가지로 첫 번째 폴더를 선택합니다.
+const folderIndices = new Map();
+const MIN_INDEXED_FOLDERS = 64;
 export const buildNoteMap = () => {
     state._virtualFolderCache = { all: null, recent: null, favorites: null, trash: null };
     state.noteMap.clear();
+    folderIndices.clear();
 
     let mappedNoteCount = 0;
     if (!Array.isArray(state.folders)) {
@@ -203,8 +208,10 @@ export const buildNoteMap = () => {
         return;
     }
 
+    const indexFolders = state.folders.length >= MIN_INDEXED_FOLDERS;
     for (let folderIndex = 0; folderIndex < state.folders.length; folderIndex++) {
         const folder = state.folders[folderIndex];
+        if (indexFolders && folder && !folderIndices.has(folder.id)) folderIndices.set(folder.id, folderIndex);
         if (!folder || !folder.id || !Array.isArray(folder.notes)) continue;
         for (let noteIndex = 0; noteIndex < folder.notes.length; noteIndex++) {
             const note = folder.notes[noteIndex];
@@ -238,8 +245,14 @@ export const setState = (newState) => {
     if (foldersJustUpdated) {
         buildNoteMap();
     } else if (trashJustUpdated || favoritesJustUpdated) {
-        // 휴지통/즐겨찾기 가상 폴더도 캐시를 사용하므로, 해당 원본 상태가 바뀌면 즉시 무효화합니다.
-        state._virtualFolderCache = { all: null, recent: null, favorites: null, trash: null };
+        // 세대 객체는 새로 만들어 검색/날짜 캐시의 무효화 계약을 그대로 유지하되,
+        // 변경되지 않은 원본의 전체 노트·최근 노트 배열과 정렬 결과는 재사용합니다.
+        const previous = state._virtualFolderCache;
+        state._virtualFolderCache = {
+            all: previous.all, recent: previous.recent,
+            favorites: favoritesJustUpdated ? null : previous.favorites,
+            trash: trashJustUpdated ? null : previous.trash
+        };
     }
 
     notify();
@@ -262,7 +275,11 @@ const _findNoteInState = (id) => {
 };
 
 const _findFolderInState = (id) => {
-    const index = state.folders.findIndex(f => f.id === id);
+    const indexedPosition = folderIndices.get(id);
+    // 정제·커밋된 배열에서는 O(1); 예외적으로 위치가 바뀌었거나 아직 색인이
+    // 없으면 기존 선형 조회를 사용합니다.
+    const index = indexedPosition !== undefined && state.folders[indexedPosition]?.id === id
+        ? indexedPosition : state.folders.findIndex(f => f.id === id);
     return { item: index >= 0 ? state.folders[index] : null, index };
 };
 
