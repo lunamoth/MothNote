@@ -2216,18 +2216,49 @@
         return state.statsCache;
     }
 
+    let lastFullRenderZone = null;
     function updateUI() {
         const previous = renderDates;
         renderDates = new Map();
+        lastFullRenderZone = null;
         try {
             renderUI();
+            lastFullRenderZone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+        } finally {
+            renderDates = previous;
+        }
+    }
+
+    // 기간 필터를 읽는 차트는 본 그래프와 목표 터널 두 개뿐입니다.
+    // 날짜/시간대 또는 기록이 바뀌었거나 전체 초기 렌더에 실패했다면 기존 경로를 유지합니다.
+    function refreshFilteredCharts() {
+        if (AppState.state.isDirty || AppState.state.statsCacheDate !== DateUtil.format(new Date())
+            || lastFullRenderZone !== new Intl.DateTimeFormat().resolvedOptions().timeZone
+            || !AppState.charts.main) {
+            updateUI();
+            return;
+        }
+        // 기존 전체 경로와 동일하게 현재 초안을 세션에 보존하되 행 DOM은 교체하지 않습니다.
+        captureInlineEditDraftFromDom();
+        const previous = renderDates;
+        renderDates = new Map();
+        try {
+            const colors = DomUtil.getChartColors();
+            const data = getFilteredData();
+            updateMainChart(colors, data);
+            // 전체 렌더에서처럼 데이터가 없는 기간은 과거 목표 터널 차트를 지웁니다.
+            if (!data.length && AppState.charts.goalTunnel) {
+                AppState.charts.goalTunnel.destroy();
+                delete AppState.charts.goalTunnel;
+            }
+            updateGoalTunnelChart(colors, data);
         } finally {
             renderDates = previous;
         }
     }
 
     function renderUI() {
-        // 테마/필터/설정 변경도 전체 표를 다시 그립니다. 렌더링 전에 현재 입력값을
+        // 기록/테마/설정 변경 시 전체 표를 다시 그립니다. 렌더링 전에 현재 입력값을
         // 메모리 초안으로 옮겨, 저장 버튼을 누르기 전의 인라인 편집이 사라지지 않게 합니다.
         captureInlineEditDraftFromDom();
 
@@ -5204,7 +5235,7 @@
         if (!persistRawLocalStorageValue(AppState.FILTER_KEY, safeMode, '차트 필터 설정을 저장하지 못했습니다.')) return;
         AppState.chartFilterMode = safeMode;
         updateFilterButtons();
-        updateUI(); 
+        refreshFilteredCharts();
     }
 
     function applyCustomDateRange() {
@@ -5221,7 +5252,7 @@
             AppState.chartFilterMode = 'CUSTOM';
             AppState.customStart = s; AppState.customEnd = e;
             document.querySelectorAll('.filter-group .filter-btn').forEach(b=>b.classList.remove('active'));
-            updateUI();
+            refreshFilteredCharts();
         }
     }
 
@@ -5310,7 +5341,15 @@
         if(showTrend && data.length > 0) {
             // 기록과 필터 결과는 날짜순입니다. 날짜마다 전체 기록을 다시 검색하지 않고
             // 7일 범위의 시작/끝을 앞으로 이동해 대량 기록에서도 화면이 멈추지 않게 합니다.
-            const recordTimes = AppState.records.map(r => DateUtil.parse(r.date).getTime());
+            const records = AppState.records;
+            // 필터 시작점 6일 전부터 마지막 표시일까지의 원본만 조회합니다.
+            // 기존 현지 시각 비교와 가중치 없는 평균/분산 계산 순서는 그대로 유지합니다.
+            const firstWindow = DateUtil.parse(data[0].date);
+            firstWindow.setDate(firstWindow.getDate() - 6);
+            const from = getRecordDateBoundary(records, firstWindow.getTime(), false, getRecordLocalTime);
+            const to = getRecordDateBoundary(records, getRecordLocalTime(data[data.length - 1]), true, getRecordLocalTime);
+            const recordTimes = new Array(to - from);
+            for (let i = from; i < to; i++) recordTimes[i - from] = getRecordLocalTime(records[i]);
             let windowStart = 0;
             let windowEnd = 0;
 
@@ -5323,7 +5362,7 @@
                 const windowMinTime = sevenDaysAgo.getTime();
                 while(windowEnd < recordTimes.length && recordTimes[windowEnd] <= currentTime) windowEnd++;
                 while(windowStart < windowEnd && recordTimes[windowStart] < windowMinTime) windowStart++;
-                const windowData = AppState.records.slice(windowStart, windowEnd);
+                const windowData = records.slice(from + windowStart, from + windowEnd);
                 
                 if(windowData.length > 0) {
                      const weights = windowData.map(r => r.weight);
@@ -6413,23 +6452,18 @@
         const now = new Date();
         const oneYearAgo = DateUtil.addYearsClamped(now, -1);
         
-        const deltaMap = {};
-        let maxDelta = 0;
-        let minDelta = 0;
-        
-        for(let i=1; i<AppState.records.length; i++) {
-            if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const diff = AppState.records[i].weight - AppState.records[i-1].weight;
-            deltaMap[AppState.records[i].date] = diff;
-            if(diff > maxDelta) maxDelta = diff;
-            if(diff < minDelta) minDelta = diff;
-        }
-
         const dayCells = [];
         let cursor = new Date(oneYearAgo);
         cursor.setDate(cursor.getDate() - cursor.getDay());
-        
         const endDate = new Date();
+        const deltaMap = {};
+        // 표시 구간만 계산하되 첫 표시일의 직전 기록과 비교할 수 있게 원본 인덱스를 사용합니다.
+        const from = Math.max(1, getRecordDateBoundary(AppState.records, DateUtil.format(cursor), false));
+        const to = getRecordDateBoundary(AppState.records, DateUtil.format(endDate), true);
+        for(let i=from; i<to; i++) {
+            if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
+            deltaMap[AppState.records[i].date] = AppState.records[i].weight - AppState.records[i-1].weight;
+        }
         
         while(cursor <= endDate) {
             const dStr = DateUtil.format(cursor);
@@ -6688,15 +6722,15 @@
         const container = AppState.getEl('heatmapGrid');
         if(AppState.records.length === 0) { container.innerHTML = ''; return; }
 
-        const deltaMap = {};
-        for(let i=1; i<AppState.records.length; i++) {
-            if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
-            deltaMap[AppState.records[i].date] = diff;
-        }
-
         const end = new Date();
         const start = DateUtil.addYearsClamped(end, -1);
+        const deltaMap = {};
+        const from = Math.max(1, getRecordDateBoundary(AppState.records, DateUtil.format(start), false));
+        const to = getRecordDateBoundary(AppState.records, DateUtil.format(end), true);
+        for(let i=from; i<to; i++) {
+            if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
+            deltaMap[AppState.records[i].date] = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
+        }
         
         const fragment = document.createDocumentFragment();
         const template = DomUtil.getTemplate('template-heatmap-cell');

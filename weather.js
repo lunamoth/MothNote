@@ -308,7 +308,8 @@
         weatherEffect: {
             animationFrameId: null,
             particles: [],
-            currentEffectType: null
+            currentEffectType: null,
+            pendingStart: false
         }
     };
 
@@ -2587,7 +2588,25 @@
         const effect = _appState.weatherEffect;
         if (!document.hidden && effect.animationFrameId === null && effect.particles.length) animateParticles();
     }
-    function startWeatherEffect(effectType) { const effect = _appState.weatherEffect; pauseWeatherEffect(); effect.currentEffectType = effectType; effect.particles = []; weatherEffectsCtx.clearRect(0, 0, DOM.weatherEffectsCanvas.width, DOM.weatherEffectsCanvas.height); if (effectType) { createParticles(effectType); resumeWeatherEffect(); } }
+    // 숨은 문서에서 발생한 크기 변경은 보이게 된 시점에 한 번만 반영합니다.
+    function resumeWeatherEffectAtViewport() {
+        const effect = _appState.weatherEffect;
+        const resized = setupWeatherEffectsCanvas();
+        if (effect.pendingStart || (resized && effect.currentEffectType)) startWeatherEffect(effect.currentEffectType);
+        else resumeWeatherEffect();
+    }
+    function startWeatherEffect(effectType) {
+        const effect = _appState.weatherEffect;
+        pauseWeatherEffect();
+        effect.currentEffectType = effectType;
+        effect.particles = [];
+        // 네트워크 응답이 숨은 탭에서 끝나도 캔버스 초기화와 입자 할당은
+        // 실제 표시 시점에 한 번만 수행합니다. 맑음(null)으로의 전환도 복귀 시 지웁니다.
+        effect.pendingStart = document.hidden;
+        if (effect.pendingStart) return;
+        weatherEffectsCtx.clearRect(0, 0, DOM.weatherEffectsCanvas.width, DOM.weatherEffectsCanvas.height);
+        if (effectType) { createParticles(effectType); resumeWeatherEffect(); }
+    }
     
     // --- DATA FETCHING AND PROCESSING ---
     async function fetchJsonWithTimeout(url, { signal, ...options } = {}) {
@@ -4743,6 +4762,7 @@
       }
       return null;
      }
+     let currentHourTitleCache=null;
      function renderDetails({reset=false}={}){
       if(!state.data||!state.date)return;
       const i=state.days.indexOf(state.date),dates=state.days.slice(i,i+state.span),hours=dates.flatMap(d=>hoursFor(d).filter(h=>h.hour%state.step===0).map(h=>withPrecipitationWindow(h,state.step)));
@@ -4750,6 +4770,9 @@
       state.availableHours=hours;state.hovered=null;const local=nowLocal(),currentHour=local.slice(0,13),sample=currentSample(hours,local);
       // 표와 고정 머리글에 동일한 시각과 설명을 적용합니다. 반복 시각도 행별 자료를 유지합니다.
       const tooltips=hours.map(h=>hourTooltip(h));
+      const titles=new Map();
+      for(let i=0;i<hours.length;i++)if(!titles.has(hours[i].t))titles.set(hours[i].t,tooltips[i]);
+      currentHourTitleCache={hours,titles};
       $('previousKey').hidden=state.view==='table';
       if(!hours.length){hideReadingBar();$('timeNavigator').hidden=true;$('details').innerHTML='<div class="empty"><b>선택한 날짜의 예보가 없습니다.</b></div>';$('inspect').classList.add('hidden');updateControls();return}
       const old=$('timeline')?.scrollLeft||0;
@@ -5038,14 +5061,21 @@
       if(now===lastMarkedHour)return;
       lastMarkedHour=now;
       const sample=currentSample(state.availableHours,now);
-      const titles=new Map();
-      for(const h of state.availableHours)if(!titles.has(h.t))titles.set(h.t,hourTooltip(h));
+      // 새 예보/기간/시간 간격에서 renderDetails가 만든 기본 설명을 재사용합니다.
+      // 시간 변경으로 달라지는 것은 현재/기준 시각 표시뿐입니다.
+      const titles=currentHourTitleCache?.hours===state.availableHours?currentHourTitleCache.titles:new Map();
+      if(currentHourTitleCache?.hours!==state.availableHours){
+       for(const h of state.availableHours)if(!titles.has(h.t))titles.set(h.t,hourTooltip(h));
+      }
       for(const [selector,timeKey,curClass,refClass] of [['#details [data-hour]','hour','current-time','current-reference'],['#readingGrid [data-reading-time]','readingTime','reading-current','reading-reference']]){
        root.querySelectorAll(selector).forEach(b=>{
         const t=b.dataset[timeKey],cur=t.slice(0,13)===now,ref=!cur&&sample?.t===t;
         b.classList.toggle(curClass,cur);b.classList.toggle(refClass,ref);if(cur)b.setAttribute('aria-current','time');else b.removeAttribute('aria-current');
         if(timeKey==='hour')b.classList.toggle('now',cur);
-        if(titles.has(t))b.title=titles.get(t)+(ref?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':'');
+        if(titles.has(t)){
+         const title=titles.get(t)+(ref?'\n현재 시각에 앞서 있는 가장 가까운 예보 기준 시각입니다.':'');
+         if(b.title!==title)b.title=title;
+        }
        });
       }
       $('details').querySelectorAll('[data-column-time]').forEach(c=>c.classList.toggle('now',c.dataset.columnTime.slice(0,13)===now));
@@ -5119,6 +5149,7 @@
         DOM.closeModalButton.onclick = () => DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS);
         window.onclick = event => { if (event.target === DOM.hourlyModal) DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS); };
         window.addEventListener('resize', () => {
+            if (document.hidden) return;
             if (setupWeatherEffectsCanvas() && _appState.weatherEffect.currentEffectType) {
                 startWeatherEffect(_appState.weatherEffect.currentEffectType);
             }
@@ -5142,7 +5173,7 @@
                 stopRefreshTimer();
                 pauseWeatherEffect();
             } else {
-                resumeWeatherEffect();
+                resumeWeatherEffectAtViewport();
                 if (!globalRefreshPending) monthlyWeather?.sync();
                 void refreshWeatherIfNeeded();
                 startRefreshTimer();
@@ -5154,7 +5185,7 @@
         });
         window.addEventListener('pageshow', () => {
             if (!document.hidden) {
-                resumeWeatherEffect();
+                resumeWeatherEffectAtViewport();
                 startRefreshTimer();
                 void refreshWeatherIfNeeded();
             }

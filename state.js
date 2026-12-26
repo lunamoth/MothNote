@@ -197,7 +197,10 @@ const notify = () => {
 // 경로에서도 기존 findIndex와 마찬가지로 첫 번째 폴더를 선택합니다.
 const folderIndices = new Map();
 const MIN_INDEXED_FOLDERS = 64;
+export let noteMapGeneration = {};
 export const buildNoteMap = () => {
+    // 날짜 인덱스는 노트 원본이 실제로 재구축될 때만 무효화합니다.
+    noteMapGeneration = {};
     state._virtualFolderCache = { all: null, recent: null, favorites: null, trash: null };
     state.noteMap.clear();
     folderIndices.clear();

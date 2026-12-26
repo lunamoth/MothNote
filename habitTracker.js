@@ -2193,8 +2193,28 @@ document.addEventListener('DOMContentLoaded', () => {
             const firstKey = this.getDateString(firstDate);
             const lastKey = this.getDateString(lastDate);
             const fixedWidth = !!startDate && firstKey.length === 10 && lastKey.length === 10;
+            // 보고서처럼 시작/끝이 명시된 단기 범위는 오래된 로그 전체를 열거할 필요가 없습니다.
+            // UTC 달력 키를 순회하고 기존 현지 날짜 검증을 그대로 적용해 DST/누락일도 보존합니다.
+            const rangeDays = this.getCalendarDayOffset(firstDate, lastDate);
+            // 긴 범위에 기록이 몇 건뿐이라면 기존 로그 순회가 더 가볍습니다.
+            const logKeys = rangeDays > 31 ? Object.keys(habit.logs) : null;
+            if (fixedWidth && Number(firstKey.slice(0, 4)) >= 100
+                && rangeDays >= 0 && rangeDays <= 366
+                && (!logKeys || logKeys.length > rangeDays * 2)) {
+                const cursor = new Date(Date.UTC(firstDate.getFullYear(), firstDate.getMonth(), firstDate.getDate()));
+                for (let day = 0; day <= rangeDays; day++, cursor.setUTCDate(cursor.getUTCDate() + 1)) {
+                    const dateStr = cursor.toISOString().slice(0, 10);
+                    if (!Object.prototype.propertyIsEnumerable.call(habit.logs, dateStr)
+                        || !this.isHabitCompletedOn(habit, dateStr)) continue;
+                    const logDate = this.parseDateString(dateStr);
+                    if (this.getDateString(logDate) === dateStr && logDate >= firstDate && logDate <= lastDate
+                        && this.isNormalizedHabitDateWithinTrackingRange(habit, logDate)
+                        && this.isHabitForDate(habit, logDate)) completed++;
+                }
+                return Math.max(0, possible - completed);
+            }
             let hasValidLog = false;
-            for (const dateStr of Object.keys(habit.logs)) {
+            for (const dateStr of logKeys ?? Object.keys(habit.logs)) {
                 if (fixedWidth && dateStr.length === 10 && (dateStr < firstKey || dateStr > lastKey)) continue;
                 const logDate = this.parseDateString(dateStr);
                 if (Number.isNaN(logDate.getTime()) || this.getDateString(logDate) !== dateStr

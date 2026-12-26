@@ -191,8 +191,11 @@ const findAmbiguousDuplicateOriginalId = data => {
 // 날짜 표시·정렬·달력 필터가 Invalid Date/NaN으로 오염되지 않도록 실제 Date 범위까지 확인합니다.
 const toValidTimestamp = value => {
     const timestamp = Number(value);
-    if (!Number.isFinite(timestamp) || timestamp <= 0) return null;
-    return Number.isNaN(new Date(timestamp).getTime()) ? null : timestamp;
+    // ECMAScript TimeClip의 유효 범위(±8.64e15 ms)를 직접 검사합니다.
+    // 양의 유한값만 허용하는 기존 정책과 소수 밀리초 반환값을 보존하면서
+    // 노트마다 생성/수정 시각 검증용 Date 객체를 만들지 않습니다.
+    return Number.isFinite(timestamp) && timestamp > 0 && timestamp <= 8.64e15
+        ? timestamp : null;
 };
 
 const readRecoveryDrafts = rawBackup => {

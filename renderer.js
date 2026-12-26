@@ -14,8 +14,8 @@ import { setSanitizedHtml } from './sanitizer.js';
 
 // [수정] marked 모듈을 저장할 변수를 선언합니다. 한 번 로드하면 재사용합니다.
 let markedModule = null;
-// 현재 미리보기의 파싱 결과만 보관합니다. 매번 새 DOM에 기존 정제 정책을
-// 적용하며, 거대한 HTML은 별도로 캐시하지 않습니다.
+// 현재 미리보기에서 정제와 DOM 반영까지 끝낸 결과만 보관합니다.
+// 동일한 노트/본문의 상태 갱신은 이미 정제된 DOM을 유지하며, 새 본문은 반드시 다시 정제합니다.
 let lastParsedPreview = null;
 const MAX_CACHED_PREVIEW_LENGTH = 512 * 1024;
 // 비동기 Markdown 파서 로딩 중 다른 노트로 이동했을 때, 늦게 끝난 이전 렌더가
@@ -819,20 +819,26 @@ export const renderEditor = async () => {
                 const contentForPreview = editorContentForActiveNote.startsWith('\uFEFF')
                     ? editorContentForActiveNote.slice(1)
                     : editorContentForActiveNote;
-                let parsedHtml;
                 if (lastParsedPreview?.id === activeNoteIdAtStart
                     && lastParsedPreview.content === contentForPreview) {
-                    parsedHtml = lastParsedPreview.html;
+                    // 접기/펼치기 요소는 기존 재렌더 시 초기화 정책을 유지합니다.
+                    if (lastParsedPreview.interactiveHtml !== undefined) {
+                        setSanitizedHtml(noteContentView, lastParsedPreview.interactiveHtml);
+                    }
                 } else {
                     lastParsedPreview = null;
-                    parsedHtml = marked.parse(contentForPreview);
+                    const parsedHtml = marked.parse(contentForPreview);
+                    setSanitizedHtml(noteContentView, parsedHtml);
+                    // 성공한 DOM에만 재사용 표식을 붙입니다. 대화형 details를 제외하면 HTML 사본도 보관하지 않습니다.
                     if (typeof parsedHtml === 'string'
                         && contentForPreview.length <= MAX_CACHED_PREVIEW_LENGTH
                         && parsedHtml.length <= MAX_CACHED_PREVIEW_LENGTH) {
-                        lastParsedPreview = { id: activeNoteIdAtStart, content: contentForPreview, html: parsedHtml };
+                        lastParsedPreview = {
+                            id: activeNoteIdAtStart, content: contentForPreview,
+                            interactiveHtml: noteContentView.querySelector('details') ? parsedHtml : undefined
+                        };
                     }
                 }
-                setSanitizedHtml(noteContentView, parsedHtml);
             } catch (error) {
                 // 깊게 중첩된 Markdown은 파서에서 예외를 발생시킬 수 있습니다.
                 // 이전 노트의 미리보기를 남기거나 통계 갱신까지 중단하지 않고,

@@ -6,7 +6,7 @@
 // cross-tab 동기화, 문서 컨텍스트 간 병합, localStorage lease lock, storage event 기반 조정 로직을 추가하지 않습니다.
 
 // [버그 수정] 순환 참조 해결을 위해 generateUniqueId를 state.js에서 가져오도록 수정합니다.
-import { state, setState, findFolder, findNote, CONSTANTS, generateUniqueId } from './state.js';
+import { state, setState, findFolder, findNote, CONSTANTS, generateUniqueId, noteMapGeneration } from './state.js';
 // [버그 수정] storage.js에 추가된 Promise 래퍼와 저장 데이터 무결성 검사 함수를 가져옵니다.
 import { storageGet, storageSet, verifyAndSanitizeLoadedData, saveSession } from './storage.js';
 import { withAppStateWriteLock } from './storageLock.js';
@@ -101,7 +101,7 @@ export const toYYYYMMDD = (dateInput) => {
 // 바뀌면 다시 구성하며, 원본 노트와 순서는 그대로 유지합니다.
 const dateViewCache = new WeakMap();
 const getDateViewIndex = () => {
-    const generation = state._virtualFolderCache;
+    const generation = noteMapGeneration;
     const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
     const cached = dateViewCache.get(generation);
     if (cached?.zone === zone) return cached;

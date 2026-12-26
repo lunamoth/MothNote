@@ -676,7 +676,7 @@ class Dashboard {
             dietChallengeIframe: document.getElementById('diet-challenge-iframe'),
             closeDietChallengeBtn: document.getElementById('close-diet-challenge-btn'),
         };
-        this.internalState = { calendarToday: toYYYYMMDD(new Date()), currentDate: state.dateFilter ? new Date(state.dateFilter) : new Date(), clockTimerId: null, clockPanelVisible: true, weatherFetchController: null, weatherFetchPromise: null, weatherFetchKey: null, displayedMonth: null, clockFaceCache: null, };
+        this.internalState = { calendarToday: toYYYYMMDD(new Date()), currentDate: state.dateFilter ? new Date(state.dateFilter) : new Date(), clockTimerId: null, clockPanelVisible: true, weatherFetchController: null, weatherFetchPromise: null, weatherFetchKey: null, displayedMonth: null, clockFaceCache: null, clockFaceDirty: false, };
         this.observer = null;
     }
     init() {
@@ -688,7 +688,16 @@ class Dashboard {
                 dark = nextDark;
                 // [BUG FIX] 테마 변경 후 스타일이 완전히 적용된 다음 프레임에 시계를 다시 그리도록 수정합니다.
                 // 이렇게 하면 getComputedStyle이 정확한 테마의 색상 값을 가져오는 것을 보장하여 레이스 컨디션을 해결합니다.
-                requestAnimationFrame(() => this._initAnalogClock(true));
+                // 숨겨진 탭/젠 모드에서는 보이지 않는 시계판 Canvas를 다시 그리지 않습니다.
+                // 복귀 시 최신 테마를 사용해 다시 그리며 연속 테마 변경은 한 번으로 합칩니다.
+                this.internalState.clockFaceDirty = true;
+                if (!document.hidden && this.internalState.clockPanelVisible) {
+                    requestAnimationFrame(() => {
+                        if (this.internalState.clockFaceDirty && !document.hidden && this.internalState.clockPanelVisible) {
+                            this._initAnalogClock(true);
+                        }
+                    });
+                }
             }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
         }
         const refreshVisibleWeather = () => {
@@ -939,7 +948,7 @@ class Dashboard {
             this._startClocks();
         }, delay);
         this._updateDigitalClock();
-        this._initAnalogClock();
+        this._initAnalogClock(this.internalState.clockFaceDirty === true);
     }
 
     _stopClocks() {
@@ -991,6 +1000,7 @@ class Dashboard {
         if (!forceRedraw && this.internalState.analogMinute === minute) return;
         this._drawHandsOnTop(now);
         this.internalState.analogMinute = minute;
+        this.internalState.clockFaceDirty = false;
     }
 
     // [개선] 시계 디자인을 더 미려하게 수정합니다. (시계판, 눈금, 숫자)
