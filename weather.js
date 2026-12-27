@@ -4335,7 +4335,10 @@
      }
      function dailyVal(date,key){const i=state.data.daily.time.indexOf(date);const v=state.data.daily[key]?.[i];return v??null}
      function dayTemps(d){
-       const h=hoursFor(d).map(x=>x.temperature_2m).filter(finite),a=dailyVal(d,'temperature_2m_min'),b=dailyVal(d,'temperature_2m_max');
+       // 일별 최고·최저가 모두 존재하면 시간별 행을 구성하거나 배열을 순회할 필요가 없습니다.
+       const a=dailyVal(d,'temperature_2m_min'),b=dailyVal(d,'temperature_2m_max');
+       if(finite(a)&&finite(b))return {min:a,max:b};
+       const h=hoursFor(d).map(x=>x.temperature_2m).filter(finite);
        return {min:finite(a)?a:h.length?Math.min(...h):null,max:finite(b)?b:h.length?Math.max(...h):null}
      }
      function periodPrecipitationProbability(hourly, date, startHour) {
@@ -4913,7 +4916,9 @@
       if(!grid||!state.days.length||!sc.clientWidth)return;
       const css=getComputedStyle(sc),gs=getComputedStyle(grid);
       const padLeft=parseFloat(css.paddingLeft)||0,padRight=parseFloat(css.paddingRight)||0;
-      sc.style.scrollPaddingInlineStart=padLeft+'px';sc.style.scrollPaddingInlineEnd=padRight+'px';
+      const startPadding=padLeft+'px',endPadding=padRight+'px';
+      if(sc.style.scrollPaddingInlineStart!==startPadding)sc.style.scrollPaddingInlineStart=startPadding;
+      if(sc.style.scrollPaddingInlineEnd!==endPadding)sc.style.scrollPaddingInlineEnd=endPadding;
       const width=sc.clientWidth-padLeft-padRight;
       const gap=parseFloat(gs.columnGap)||8;
       // Show as many complete readable cards as fit; the remaining dates
@@ -4927,23 +4932,32 @@
        grid.style.width=total+'px';grid.style.minWidth=total+'px';
        grid.style.gridTemplateColumns='repeat('+state.days.length+',minmax(0,1fr))';
       }
-      grid.dataset.visibleCards=visible;
+      if(grid.dataset.visibleCards!==String(visible))grid.dataset.visibleCards=visible;
       if(changed||!grid.classList.contains('daily-graph-ready'))renderDailyTemperatureGraph(grid);
      }
      function updateDailyScroll(){
       fitDailyCards();
-      const el=$('dailyScroll'), more=el.scrollWidth>el.clientWidth+2;
-      $('dailyArrows').hidden=!more;
-      $('earlierDays').disabled=!more||el.scrollLeft<=1;
-      $('laterDays').disabled=!more||el.scrollLeft+el.clientWidth>=el.scrollWidth-2;
-      const hint=$('dailyHint');
-      if(!more){hint.textContent='날짜를 선택하여 시간별 예보 확인';return}
-      const r=el.getBoundingClientRect(),cards=[...el.querySelectorAll('[data-date]')];
-      let visible=cards.filter(c=>{const q=c.getBoundingClientRect(),mid=(q.left+q.right)/2;return mid>=r.left&&mid<=r.left+el.clientWidth});
-      if(!visible.length)visible=cards.filter(c=>{const q=c.getBoundingClientRect();return q.right>r.left&&q.left<r.left+el.clientWidth});
-      const a=visible[0]?.dataset.date,b=visible.at(-1)?.dataset.date;
-      const f=d=>niceDate(d)+' ('+weekday(d)+')';
-      hint.textContent=a?'표시 날짜 '+f(a)+(b!==a?' ~ '+f(b):''):'날짜를 선택하여 시간별 예보 확인';
+      const el=$('dailyScroll'),width=el.clientWidth,scrollWidth=el.scrollWidth,left=el.scrollLeft,more=scrollWidth>width+2;
+      const arrows=$('dailyArrows'),earlier=$('earlierDays'),later=$('laterDays'),hint=$('dailyHint');
+      const earlierDisabled=!more||left<=1,laterDisabled=!more||left+width>=scrollWidth-2;
+      if(arrows.hidden!==!more)arrows.hidden=!more;
+      if(earlier.disabled!==earlierDisabled)earlier.disabled=earlierDisabled;
+      if(later.disabled!==laterDisabled)later.disabled=laterDisabled;
+      let label='날짜를 선택하여 시간별 예보 확인';
+      if(more){
+       // 각 카드의 실제 좌표는 한 번만 읽고 중앙점/부분 노출 범위를 동시에 구합니다.
+       const r=el.getBoundingClientRect(),right=r.left+width;
+       let first=null,last=null,partialFirst=null,partialLast=null;
+       for(const c of el.querySelectorAll('[data-date]')){
+        const q=c.getBoundingClientRect(),mid=(q.left+q.right)/2;
+        if(mid>=r.left&&mid<=right){first??=c;last=c}
+        if(q.right>r.left&&q.left<right){partialFirst??=c;partialLast=c}
+       }
+       const a=(first??partialFirst)?.dataset.date,b=(last??partialLast)?.dataset.date;
+       const f=d=>niceDate(d)+' ('+weekday(d)+')';
+       if(a)label='표시 날짜 '+f(a)+(b!==a?' ~ '+f(b):'');
+      }
+      if(hint.textContent!==label)hint.textContent=label;
      }
      $('dailyScroll').addEventListener('scroll',updateDailyScroll,{passive:true});
      for(const [id,dir] of [['earlierDays',-1],['laterDays',1]])$(id).addEventListener('click',()=>{const el=$('dailyScroll');el.scrollBy({left:dir*el.clientWidth*.7,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})});

@@ -615,7 +615,12 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         assignNormalizedValue(note, 'title', String(note.title ?? '제목 없는 노트'));
         assignNormalizedValue(note, 'content', String(note.content ?? ''));
         // 정제 시각이 마지막 편집 시각으로 둔갑해 유일한 미저장 초안을 폐기하지 않게 합니다.
-        assignNormalizedValue(note, 'createdAt', normalizeTimestamp(note.createdAt, getNoteFallbackTime(originalId, noteDraft, now)));
+        let createdAt = toValidTimestamp(note.createdAt);
+        if (createdAt === null) {
+            markChanged();
+            createdAt = getNoteFallbackTime(originalId, noteDraft, now);
+        }
+        assignNormalizedValue(note, 'createdAt', createdAt);
         assignNormalizedValue(note, 'updatedAt', normalizeTimestamp(note.updatedAt, note.createdAt));
         assignNormalizedValue(note, 'isPinned', hasOwn(note, 'isPinned') ? parseNoteBooleanMetadata(note.isPinned) : false);
 
@@ -2042,7 +2047,8 @@ const sanitizeContentData = (data, recoveryDrafts = {}) => {
             throw new Error('휴지통 노트의 즐겨찾기 이력을 판별할 수 없어 원본 보호를 위해 가져오기를 중단했습니다.');
         }
         const noteId = getUniqueId(CONSTANTS.ID_PREFIX.NOTE, rawNote.id, noteIdMap);
-        const createdAt = normalizeTimestamp(rawNote.createdAt, getNoteFallbackTime(rawNote.id, recoveryDrafts.noteUpdate, now));
+        const createdAt = toValidTimestamp(rawNote.createdAt)
+            ?? getNoteFallbackTime(rawNote.id, recoveryDrafts.noteUpdate, now);
         const updatedAt = normalizeTimestamp(rawNote.updatedAt, createdAt);
         const note = {
             id: noteId,

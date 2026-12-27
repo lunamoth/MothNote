@@ -2305,16 +2305,19 @@
         updateHistogram(colors);
         updateCumulativeChart(colors);
         updateMonthlyChangeChart(colors, monthlyWeights);
-        updateBodyFatChart(colors);
-        updateScatterChart(colors); 
+        // 같은 전체 렌더에서 다섯 체성분 차트가 읽는 기록을 한 번만 선별합니다.
+        // 차트별 데이터 배열은 각 함수가 독립적으로 구성합니다.
+        const fatRecords = AppState.records.filter(r => r.fat);
+        updateBodyFatChart(colors, fatRecords);
+        updateScatterChart(colors, fatRecords);
         updateWeekendChart(colors); 
-        updateBodyCompStackedChart(colors); 
+        updateBodyCompStackedChart(colors, fatRecords);
         updateMonthlyBoxPlotChart(colors); 
         updateRocChart(colors); 
 
         updateGhostRunnerChart(colors);
         updateGaugeCharts(colors);
-        updateWeeklyBodyCompChart(colors); 
+        updateWeeklyBodyCompChart(colors, fatRecords);
         updateWeightSpeedScatterChart(colors); 
         updateWaterfallChart(colors);
         updateSeasonalityChart(colors);
@@ -2332,7 +2335,7 @@
         // --- [NEW] v3.0.71 추가 차트 업데이트 호출 ---
         updateGoalTunnelChart(colors, filteredChartData);
         updateDrawdownChart(colors);
-        updateLbmFatAreaChart(colors);
+        updateLbmFatAreaChart(colors, fatRecords);
         updateSpeedometerChart(colors);
 
         renderHeatmap();
@@ -5732,8 +5735,8 @@
         updateChartHelper('monthly', ctx, config);
     }
 
-    function updateBodyFatChart(colors) {
-        const fatData = AppState.records.filter(r => r.fat).map(r => ({ x: r.date, y: r.fat }));
+    function updateBodyFatChart(colors, fatRecords) {
+        const fatData = fatRecords.map(r => ({ x: r.date, y: r.fat }));
         if(fatData.length === 0) return;
 
         const ctx = document.getElementById('bodyFatChart').getContext('2d');
@@ -5755,8 +5758,8 @@
         updateChartHelper('fat', ctx, config);
     }
 
-    function updateScatterChart(colors) {
-        const data = AppState.records.filter(r => r.fat).map(r => ({ x: r.weight, y: r.fat }));
+    function updateScatterChart(colors, fatRecords) {
+        const data = fatRecords.map(r => ({ x: r.weight, y: r.fat }));
         if(data.length === 0) return;
 
         const ctx = document.getElementById('scatterChart').getContext('2d');
@@ -5807,8 +5810,7 @@
         updateChartHelper('weekend', ctx, config);
     }
 
-    function updateBodyCompStackedChart(colors) {
-        const fatRecs = AppState.records.filter(r => r.fat);
+    function updateBodyCompStackedChart(colors, fatRecs) {
         if(fatRecs.length < 2) return;
 
         const fatKg = fatRecs.map(r => ({ x: r.date, y: r.weight * (r.fat/100) }));
@@ -5842,8 +5844,7 @@
         updateChartHelper('bodyComp', ctx, config);
     }
 
-    function updateWeeklyBodyCompChart(colors) {
-        const fatRecs = AppState.records.filter(r => r.fat);
+    function updateWeeklyBodyCompChart(colors, fatRecs) {
         if(fatRecs.length < 2) return;
         
         const weeks = {};
@@ -6612,8 +6613,7 @@
     }
 
     // --- [NEW] 차트 추가: LBM vs Fat Area ---
-    function updateLbmFatAreaChart(colors) {
-        const fatRecs = AppState.records.filter(r => r.fat);
+    function updateLbmFatAreaChart(colors, fatRecs) {
         if(fatRecs.length < 2) return;
         const ctx = document.getElementById('lbmFatAreaChart').getContext('2d');
         

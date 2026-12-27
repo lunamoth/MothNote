@@ -193,7 +193,11 @@ export const filterNotesBySearch = (source, term) => {
     }
     const normalized = term.toLowerCase();
     const positions = new WeakMap();
-    const result = source.filter(note => {
+    // 같은 원본에서 검색어가 길어지면 이전 결과의 부분집합만 확인합니다.
+    // 소문자 변환 후의 포함 관계로 검사해 Unicode 및 대소문자도 기존과 동일하게 처리합니다.
+    const candidates = searchCache?.source === source && searchCache.generation === generation
+        && normalized.includes(searchCache.normalized) ? searchCache.result : source;
+    const result = candidates.filter(note => {
         if ((note.title ?? note.name ?? '').toLowerCase().includes(normalized)) return true;
         const index = (note.content ?? '').toLowerCase().indexOf(normalized);
         if (index < 0) return false;
@@ -869,14 +873,21 @@ export const renderEditor = async () => {
     const content = editorContentForActiveNote;
     const { charCount, wordCount, lineCount } = getTextStatistics(content);
     
-    document.getElementById(DOM_IDS.updatedDate).textContent = `🕒 수정일: ${formatDate(activeNote.updatedAt)}`;
-    document.getElementById(DOM_IDS.createdDate).textContent = `📅 생성일: ${formatDate(activeNote.createdAt)}`;
-    document.getElementById(DOM_IDS.wordCount).textContent = `✍️ 단어: ${wordCount}`;
-    document.getElementById(DOM_IDS.charCount).textContent = `🔠 글자: ${charCount}`;
-    document.getElementById(DOM_IDS.lineCount).textContent = `📊 줄: ${lineCount}`;
+    // 저장 상태 등의 알림으로 같은 편집기를 다시 그릴 때 푸터의 텍스트 노드를
+    // 교체하지 않습니다. 휴지통에서는 실제 표시할 삭제일만 계산합니다.
+    const setFooterText = (id, value) => {
+        const el = document.getElementById(id);
+        if (el.textContent !== value) el.textContent = value;
+    };
+    setFooterText(DOM_IDS.updatedDate, isReadOnly
+        ? (activeNote.deletedAt ? `🗑️ 삭제일: ${formatDate(activeNote.deletedAt)}` : '')
+        : `🕒 수정일: ${formatDate(activeNote.updatedAt)}`);
+    setFooterText(DOM_IDS.createdDate, `📅 생성일: ${formatDate(activeNote.createdAt)}`);
+    setFooterText(DOM_IDS.wordCount, `✍️ 단어: ${wordCount}`);
+    setFooterText(DOM_IDS.charCount, `🔠 글자: ${charCount}`);
+    setFooterText(DOM_IDS.lineCount, `📊 줄: ${lineCount}`);
 
     if (isReadOnly) {
-        document.getElementById(DOM_IDS.updatedDate).textContent = activeNote.deletedAt ? `🗑️ 삭제일: ${formatDate(activeNote.deletedAt)}` : '';
         saveStatusIndicator.classList.remove('visible');
     } else {
         if (!state.isDirty && !saveStatusIndicator.classList.contains('saving') && saveStatusIndicator.textContent !== '✅ 저장됨') {

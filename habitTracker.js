@@ -1270,10 +1270,10 @@ document.addEventListener('DOMContentLoaded', () => {
             habits.forEach(habit => {
                 Object.keys(habit.logs).forEach(dateStr => {
                     const logData = habit.logs[dateStr];
+                    // 미완료 로그는 타임라인에 표시하지 않으므로 날짜 파싱도 필요 없습니다.
+                    if (!logData || !(logData.value > 0)) return;
                     const logDate = this.parseDateString(dateStr);
-                    if (logData
-                        && logData.value > 0
-                        && this.getDateString(logDate) === dateStr
+                    if (this.getDateString(logDate) === dateStr
                         && this.isHabitCountableOnDate(habit, logDate)) {
                         allLogs.push({ date: logDate, habit, ...logData, isCompleted: this.isHabitCompletedOn(habit, dateStr) });
                     }
@@ -2834,7 +2834,9 @@ document.addEventListener('DOMContentLoaded', () => {
         },
         
         checkComebackAchievement(habit, dateStr, isChecked) {
-            if (!isChecked || !this.isHabitDateWritable(habit, dateStr)) return;
+            // 이미 받은 업적은 checkAchievement에서 다시 지급하지 않습니다.
+            // 긴 기록을 가진 습관의 이후 체크에서 전체 과거 로그 탐색을 생략합니다.
+            if (this.state.achievements.comeback_king || !isChecked || !this.isHabitDateWritable(habit, dateStr)) return;
 
             // 일정이나 시작일이 바뀐 뒤 집계에서 제외되는 과거 로그는 건너뜁니다.
             // 가장 가까운 유효 완료일만 필요하므로 전체 로그를 정렬하지 않습니다.
