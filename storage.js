@@ -135,10 +135,7 @@ const getTrashItemKind = item => {
 // 같은 유형의 원본 ID가 둘 이상이면 즐겨찾기·활성 노트·원래 폴더 등의 참조가
 // 어느 항목을 가리켰는지 무손실로 판별할 수 없습니다. 이런 상태를 임의로 첫 번째
 // 항목에 연결한 뒤 저장하면 손상 원본보다 복구 가능성이 더 낮아지므로 자동 정제하지 않습니다.
-const findAmbiguousDuplicateOriginalId = data => {
-    const seenFolderIds = new Set();
-    const seenNoteIds = new Set();
-
+const findAmbiguousDuplicateOriginalId = (data, seenFolderIds = new Set(), seenNoteIds = new Set()) => {
     const register = (seenIds, rawId, itemType) => {
         if (rawId === undefined || rawId === null) return null;
         const normalizedId = String(rawId);
@@ -509,7 +506,11 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     // 기존 동작은 두 번째 이후 항목에 새 ID를 발급하면서 참조는 첫 번째 항목에 남겨,
     // 손상 데이터의 의미를 임의로 확정한 뒤 chrome.storage에 다시 저장할 수 있었습니다.
     // 무손실 판별이 불가능한 경우 원본을 그대로 보존하고 자동 저장을 차단합니다.
-    const ambiguousDuplicateId = findAmbiguousDuplicateOriginalId(data);
+    // 중복 검사 때 이미 모은 원본 ID를 아래 구버전 참조 맵에서도 사용합니다.
+    // 정제 후의 ID 충돌은 기존처럼 별도의 usedIds로 확인합니다.
+    const seenOriginalFolderIds = new Set();
+    const seenOriginalNoteIds = new Set();
+    const ambiguousDuplicateId = findAmbiguousDuplicateOriginalId(data, seenOriginalFolderIds, seenOriginalNoteIds);
     if (ambiguousDuplicateId) {
         console.warn(
             `[Data Sanitization] Duplicate ${ambiguousDuplicateId.itemType} ID "${ambiguousDuplicateId.id}" was detected. `
@@ -525,8 +526,6 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
 
     const folderIdUpdateMap = new Map();
     const noteIdUpdateMap = new Map();
-    const seenOriginalFolderIds = new Set();
-    const seenOriginalNoteIds = new Set();
     const usedIds = new Set(RESERVED_ITEM_IDS);
     let changesMade = false;
     let notifyChangesMade = false;
@@ -564,9 +563,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     const normalizeId = (item, prefix, itemType) => {
         const oldId = item.id === undefined || item.id === null ? '' : String(item.id);
         const isFolder = itemType === CONSTANTS.ITEM_TYPE.FOLDER;
-        const seenIds = isFolder ? seenOriginalFolderIds : seenOriginalNoteIds;
         const updateMap = isFolder ? folderIdUpdateMap : noteIdUpdateMap;
-        const wasSeenInSameType = Boolean(oldId && seenIds.has(oldId));
         const hasUnsafeFormat = !isValidItemIdForType(oldId, prefix);
         const collidesGlobally = Boolean(oldId && usedIds.has(oldId));
         let finalId = oldId;
@@ -575,9 +572,8 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
             finalId = generateUniqueId(prefix, usedIds);
             item.id = finalId;
 
-            // 다른 유형과 충돌한 첫 항목은 유형별 참조 맵으로 정확히 추적합니다.
-            // 같은 유형 안의 중복은 어느 항목을 뜻하는지 모호하므로 첫 항목을 기준으로 유지합니다.
-            if (oldId && !wasSeenInSameType && !updateMap.has(oldId)) {
+            // 같은 유형의 중복 원본은 정제 전에 차단했고, 서로 다른 유형은 각자 추적합니다.
+            if (oldId && !updateMap.has(oldId)) {
                 updateMap.set(oldId, finalId);
             }
 
@@ -589,7 +585,6 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
             markMinorChanged();
         }
 
-        if (oldId) seenIds.add(oldId);
         usedIds.add(finalId);
         return finalId;
     };

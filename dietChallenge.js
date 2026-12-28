@@ -486,6 +486,9 @@
         records.slice(getRecordDateBoundary(records, startKey, false, getKey),
             getRecordDateBoundary(records, endKey, true, getKey));
 
+    // 저장된 날짜는 검증된 YYYY-MM-DD 순서입니다. 마지막 날을 포함합니다.
+    const getMonthRecords = (records, month) => getRecordDateRange(records, month + '-01', month + '-31');
+
     // 날짜순으로 정제된 기록의 현지 자정 시각을 사용합니다. 문자열 비교로
     // 바꾸지 않아 시간대·DST·종료일 시각에 대한 기존 포함 기준을 유지합니다.
     const getRecordLocalTime = record =>
@@ -2526,8 +2529,8 @@
         const thisMonthKey = DateUtil.format(now).slice(0, 7);
         const lastMonthDate = DateUtil.addMonthsClamped(now, -1);
         const lastMonthKey = DateUtil.format(lastMonthDate).slice(0, 7);
-        const thisMonthRecs = records.filter(r => r.date.startsWith(thisMonthKey));
-        const lastMonthRecs = records.filter(r => r.date.startsWith(lastMonthKey));
+        const thisMonthRecs = getMonthRecords(records, thisMonthKey);
+        const lastMonthRecs = getMonthRecords(records, lastMonthKey);
         let monthlyComp = '-';
         if(thisMonthRecs.length > 0 && lastMonthRecs.length > 0) {
             const avgThis = thisMonthRecs.reduce((a,b)=>a+b.weight,0)/thisMonthRecs.length;
@@ -3285,7 +3288,7 @@
         // 15. 월간 성적표 (Monthly Grade)
         const now = new Date();
         const thisMonthKey = DateUtil.format(now).slice(0, 7);
-        const thisMonthRecs = AppState.records.filter(r => r.date.startsWith(thisMonthKey));
+        const thisMonthRecs = getMonthRecords(AppState.records, thisMonthKey);
         if(thisMonthRecs.length > 3) {
             const startW = thisMonthRecs[0].weight;
             const endW = thisMonthRecs[thisMonthRecs.length-1].weight;
@@ -3699,9 +3702,10 @@
         let threeDayDrop = 0;
         let observedTwoDayDrops = 0;
         for(let i=2; i<AppState.records.length-1; i++) {
-            if (!isConsecutiveDailyRecordRange(AppState.records.slice(i-2, i+2))) continue;
-            if(AppState.records[i].weight < AppState.records[i-1].weight &&
-               AppState.records[i-1].weight < AppState.records[i-2].weight) {
+            const r = AppState.records;
+            if (r[i].weight < r[i-1].weight && r[i-1].weight < r[i-2].weight
+                && isNextCalendarDay(r[i-2], r[i-1]) && isNextCalendarDay(r[i-1], r[i])
+                && isNextCalendarDay(r[i], r[i+1])) {
                 observedTwoDayDrops++;
                 if (AppState.records[i+1].weight < AppState.records[i].weight) threeDayDrop++;
             }
@@ -7311,7 +7315,7 @@
         if(AppState.records.length === 0) return;
         const totalLost = MathUtil.diff(AppState.settings.startWeight, s.current);
         const streak = s.maxNonGainStreak || 0;
-        const longestRecordingRun = getLongestConsecutiveRecordRun(AppState.records);
+        let longestRecordingRun = 1;
 
         const flags = {
             weekendDef: false,
@@ -7364,14 +7368,27 @@
 
             // 같은 날짜 간격과 체중 변화를 여러 배지가 공유합니다. 빠진 날짜에서 연속 기록을 끊고,
             // 정체기 종료 조건은 변화가 발생하기 직전까지의 연속 일수로 판단합니다.
-            let stableDays = 1;
+            let stableDays = 1, recordingRun = 1;
             for (let i = 1; i < AppState.records.length; i++) {
                 const prev = AppState.records[i - 1], curr = AppState.records[i];
                 const days = (recordDay(curr.date) - recordDay(prev.date)) / 86400000;
                 if (days >= 15) flags.returnProdigal = true;
                 if (days !== 1) {
                     stableDays = 1;
+                    recordingRun = 1;
                     continue;
+                }
+                longestRecordingRun = Math.max(longestRecordingRun, ++recordingRun);
+                // 10일이 실제로 이어진 구간에서만 범위를 검사합니다. 양 끝을 포함하고
+                // 기존과 동일하게 소수 첫째 자리로 반올림한 뒤 배지를 판정합니다.
+                if (!flags.maintainerQual && recordingRun >= 10) {
+                    let low = curr.weight, high = curr.weight;
+                    for (let j = i - 1; j >= i - 9; j--) {
+                        const weight = AppState.records[j].weight;
+                        low = Math.min(low, weight);
+                        high = Math.max(high, weight);
+                    }
+                    flags.maintainerQual = MathUtil.diff(high, low) <= 0.4;
                 }
                 const change = MathUtil.diff(curr.weight, prev.weight);
                 if (Math.abs(change) >= 1.5) flags.rollerCoaster = true;
@@ -7452,9 +7469,9 @@
             const today = DateUtil.parse(DateUtil.format(new Date()));
             if(AppState.records.length >= 90 && !DateUtil.isFuture(s.lastRec.date)) {
                 const threeMonthsAgo = DateUtil.addMonthsClamped(today, -3);
-                const recs = AppState.records.filter(r => DateUtil.parse(r.date) >= threeMonthsAgo);
-                if(recs.length > 0) {
-                    const loss = MathUtil.diff(recs[0].weight, s.current);
+                const rec = AppState.records[getRecordDateBoundary(AppState.records, threeMonthsAgo.getTime(), false, getRecordLocalTime)];
+                if(rec) {
+                    const loss = MathUtil.diff(rec.weight, s.current);
                     const avgLoss = loss / 3;
                     if(avgLoss > 0 && avgLoss <= 2) flags.slowSteady = true;
                 }
@@ -7462,7 +7479,7 @@
 
             if(AppState.records.length >= 30 && !DateUtil.isFuture(s.lastRec.date)) {
                 const oneMonthAgo = DateUtil.addMonthsClamped(today, -1);
-                const rec = AppState.records.find(r => DateUtil.parse(r.date) >= oneMonthAgo);
+                const rec = AppState.records[getRecordDateBoundary(AppState.records, oneMonthAgo.getTime(), false, getRecordLocalTime)];
                 if(rec && MathUtil.diff(rec.weight, s.current) >= 4) flags.weightExpert = true;
             }
 
@@ -7581,17 +7598,6 @@
                     const next = AppState.records[i+1].weight;
                     const recovery = AppState.records[i].weight - next;
                     if(recovery >= surge * 0.5) { flags.breakMaster = true; break; }
-                }
-            }
-            
-            // Maintainer Qual
-            if(AppState.records.length >= 10) {
-                for(let i=9; i<AppState.records.length; i++) {
-                    const recordSlice = AppState.records.slice(i-9, i+1);
-                    const weightSlice = recordSlice.map(r=>r.weight);
-                    const maxS = MathUtil.max(weightSlice);
-                    const minS = MathUtil.min(weightSlice);
-                    if(isConsecutiveDailyRecordRange(recordSlice) && MathUtil.diff(maxS, minS) <= 0.4) { flags.maintainerQual = true; break; }
                 }
             }
             

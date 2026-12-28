@@ -24,7 +24,7 @@ import {
     // [기능 추가] 다이어트 챌린지 관련 요소
     dietChallengeBtn, dietChallengeContainer, dietChallengeIframe, closeDietChallengeBtn
 } from './components.js';
-import { renderAll, renderEditor, clearSortedNotesCache } from './renderer.js';
+import { renderAll, renderEditor, getRenderedNoteRow } from './renderer.js';
 // [버그 수정] itemActions.js에서 handleRestoreItem, handleTextareaKeyDown 함수를 가져옵니다.
 import { 
     handleAddFolder, handleAddNote, handleEmptyTrash, handlePinNote,
@@ -680,6 +680,11 @@ class Dashboard {
         this.observer = null;
     }
     init() {
+        // 젠 모드로 시작한 첫 프레임에서는 아직 IntersectionObserver 알림이 없습니다.
+        // 가려진 위젯을 먼저 실행하지 않고 패널이 보이면 기존 관찰자가 즉시 시작합니다.
+        if (this.dom.panel && typeof IntersectionObserver === 'function' && document.body?.classList.contains('zen-mode')) {
+            this.internalState.clockPanelVisible = false;
+        }
         if (document.body) {
             let dark = document.body.classList.contains('dark-mode');
             new MutationObserver(() => {
@@ -717,7 +722,11 @@ class Dashboard {
             if (document.hidden || !this.internalState.clockPanelVisible) stopWeatherRefreshTimer();
             else startWeatherRefreshTimer();
         };
-        this.dom.analogClockCanvas?.addEventListener('contextrestored', () => this._initAnalogClock(true));
+        this.dom.analogClockCanvas?.addEventListener('contextrestored', () => {
+            // 숨겨진 동안의 그래픽 컨텍스트 복구도 다음 표시 시점에 한 번만 반영합니다.
+            this.internalState.clockFaceDirty = true;
+            if (!document.hidden && this.internalState.clockPanelVisible) this._initAnalogClock(true);
+        });
         this._setupVisibilityObserver(refreshVisibleWeather, syncWeatherRefreshTimer);
         // 숨겨진 탭뿐 아니라 젠 모드에서 가려진 패널도 반복 타이머를 중지합니다.
         // 복귀하면 즉시 날씨를 확인하고 기존 주기를 재개합니다.
@@ -1759,8 +1768,8 @@ const setupNoteToFolderDrop = () => {
 const _focusAndScrollToListItem = (listElement, itemId) => {
     if (state.renamingItemId) return;
     // [BUG FIX] DOMException 방지를 위해 CSS.escape()를 사용하여 ID를 안전하게 만듭니다.
-    const safeItemId = escapeCssAttributeValue(itemId);
-    const itemEl = listElement.querySelector(`[data-id="${safeItemId}"]`);
+    const itemEl = (listElement === noteList && getRenderedNoteRow(itemId))
+        || listElement.querySelector(`[data-id="${escapeCssAttributeValue(itemId)}"]`);
     if (itemEl) {
         itemEl.focus();
         itemEl.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
@@ -1786,7 +1795,8 @@ const _navigateList = async (type, direction) => {
         // 키를 누를 때마다 전체 목록을 배열로 만들지 않고, 현재 행에서 양방향으로 순환합니다.
         const focused = document.activeElement?.closest('.item-list-entry');
         const current = focused?.parentElement === list && focused.dataset.id === activeId
-            ? focused : activeId && list.querySelector(`.item-list-entry[data-id="${escapeCssAttributeValue(activeId)}"]`);
+            ? focused : activeId && ((list === noteList && getRenderedNoteRow(activeId))
+                || list.querySelector(`.item-list-entry[data-id="${escapeCssAttributeValue(activeId)}"]`));
         const edge = direction === 1 ? list.firstElementChild : list.lastElementChild;
         const step = row => direction === 1 ? row.nextElementSibling : row.previousElementSibling;
         let next = isCandidate(current) ? step(current) || edge : edge;

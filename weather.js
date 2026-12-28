@@ -4263,7 +4263,17 @@
      }
      function validate(data){
       if(!data||data.error||!data.hourly||!data.daily||!Array.isArray(data.hourly.time)||!Array.isArray(data.daily.time)||!data.hourly.time.length||!data.daily.time.length)throw Error(data?.reason||'예보 응답 형식이 올바르지 않습니다.');
-      const validDate=d=>typeof d==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(d)&&finite(Date.parse(d+'T00:00:00Z'))&&new Date(d+'T00:00:00Z').toISOString().slice(0,10)===d;
+      // 매 시각의 형식은 모두 검사하되 연속된 같은 날짜의 달력 검증만 공유합니다.
+      let lastValidDate;
+      const validDate=d=>{
+       if(typeof d!=='string')return false;
+       if(d===lastValidDate)return true;
+       if(!/^\d{4}-\d{2}-\d{2}$/.test(d))return false;
+       const date=new Date(d+'T00:00:00Z');
+       if(!finite(date.getTime())||date.toISOString().slice(0,10)!==d)return false;
+       lastValidDate=d;
+       return true;
+      };
       if(!data.daily.time.every(validDate))throw Error('날짜 형식이 올바르지 않습니다.');
       if(!data.hourly.time.every(t=>typeof t==='string'&&/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(t)&&validDate(dateOf(t))))throw Error('시간 형식이 올바르지 않습니다.');
       return data;
@@ -4396,7 +4406,8 @@
        const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);
        try{
         const r=await fetch(buildURL(),{signal:ctrl.signal,cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
-        const data=validate(await r.json()),at=Date.now();
+        // 네트워크와 저장 예보 모두 applyData의 첫 단계에서 같은 검사를 거칩니다.
+        const data=await r.json(),at=Date.now();
         applyData(data,at);
         try{
          let old=null;
@@ -4851,8 +4862,9 @@
       if(hr.bottom>0||wr.bottom<124||wr.width<1){hideReadingBar();return}
       const bar=$('readingBar'),sc=$('readingScroll'),grid=$('readingGrid'),mainGrid=tl.querySelector('.grid');
       if(!mainGrid){hideReadingBar();return}
-      const lr=labels.getBoundingClientRect(),measured=measureTimeline(mainGrid,mainGrid,false);
-      const width=mainGrid.getBoundingClientRect().width;
+      const lr=labels.getBoundingClientRect(),bounds=mainGrid.getBoundingClientRect();
+      const measured=measureTimeline(mainGrid,bounds,false);
+      const width=bounds.width;
       bar.style.left=wr.left+'px';bar.style.width=wr.width+'px';
       bar.style.setProperty('--reading-label',lr.width+'px');
       grid.style.width=width+'px';
@@ -5044,14 +5056,22 @@
      }
      // Read actual fractional CSS-grid positions rather than dividing a rounded width.
      // This also captures the browser's used border widths at the current zoom.
-     function measureTimeline(grid,origin=grid,includeRules=true){
+     // renderDetails가 표를 교체하면 이전 셀 목록도 해제됩니다. 배율·스크롤·
+     // 글꼴 변화에 따라 달라지는 좌표와 테두리 두께는 매번 다시 읽습니다.
+     const timeCellsByGrid=new WeakMap();
+     function measureTimeline(grid,r,includeRules=true){
       if(!grid)return null;
-      const cells=[...grid.querySelectorAll('.time-cell')];
-      if(cells.length!==state.availableHours.length||!cells.length)return null;
-      const r=origin.getBoundingClientRect();if(r.width<=0)return null;
-      const rects=cells.map(c=>c.getBoundingClientRect());
-      const edges=[rects[0].left-r.left,...rects.map(q=>q.right-r.left)];
-      if(edges.some((edge,i)=>!finite(edge)||(i>0&&edge<=edges[i-1])))return null;
+      let cells=timeCellsByGrid.get(grid);
+      if(!cells){cells=[...grid.querySelectorAll('.time-cell')];timeCellsByGrid.set(grid,cells)}
+      if(cells.length!==state.availableHours.length||!cells.length||r.width<=0)return null;
+      const edges=new Array(cells.length+1);
+      for(let i=0;i<cells.length;i++){
+       const rect=cells[i].getBoundingClientRect();
+       if(i===0){edges[0]=rect.left-r.left;if(!finite(edges[0]))return null}
+       const end=rect.right-r.left;
+       if(!finite(end)||end<=edges[i])return null;
+       edges[i+1]=end;
+      }
       // 고정 머리글의 스크롤 동기화에는 열 경계만 필요합니다.
       if(!includeRules)return {edges};
       return {edges,ruleWidths:cells.map(c=>parseFloat(getComputedStyle(c).borderRightWidth))};
@@ -5062,7 +5082,7 @@
       if(!area||!state.availableHours.length)return;
       const svg=area.querySelector('svg'),r=(svg||area).getBoundingClientRect();
       if(r.width<=0||r.height<=0)return;
-      const measured=measureTimeline(area.closest('.grid'),svg||area);
+      const measured=measureTimeline(area.closest('.grid'),r);
       area.innerHTML=chart(state.availableHours,r.width,r.height,measured);
       updateTemperatureAxis(state.availableHours,Math.max(160,r.height));
      }

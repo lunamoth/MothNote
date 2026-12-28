@@ -579,7 +579,8 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
             let resultPayload = null;
 
             try {
-                const sessionLastActiveSnapshot = normalizeLastActiveNoteMap(state.lastActiveNotePerFolder);
+                const sessionAtStart = state.lastActiveNotePerFolder;
+                const sessionLastActiveSnapshot = normalizeLastActiveNoteMap(sessionAtStart);
                 const memorySnapshot = {
                     folders: state.folders,
                     trash: state.trash,
@@ -647,11 +648,15 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                 // 트랜잭션 자체가 삭제/복원한 참조는 유지하되, 실제로 달라진 세션 키만 병합한 뒤
                 // 현재 데이터에 존재하지 않는 참조는 다시 제거합니다.
                 // 저장 중 바뀐 세션을 다시 검사하되, 이 트랜잭션의 저장본으로 만든 색인을 재사용합니다.
-                const lastActiveNotePerFolder = cleanSessionMap(mergeConcurrentLastActiveChanges(
-                    newData.lastActiveNotePerFolder,
-                    sessionLastActiveSnapshot,
-                    state.lastActiveNotePerFolder
-                ));
+                // 선택 변경 시에는 항상 새 객체를 사용합니다. 저장 중 선택이 그대로라면
+                // 방금 검증한 맵만 복사하고, 바뀌었을 때에는 기존 병합과 재검증을 모두 수행합니다.
+                const lastActiveNotePerFolder = state.lastActiveNotePerFolder === sessionAtStart
+                    ? normalizeLastActiveNoteMap(newData.lastActiveNotePerFolder)
+                    : cleanSessionMap(mergeConcurrentLastActiveChanges(
+                        newData.lastActiveNotePerFolder,
+                        sessionLastActiveSnapshot,
+                        state.lastActiveNotePerFolder
+                    ));
 
                 // 삭제·이동이 저장되는 동안 선택한 화면을 과거의 대체 선택으로 덮지 않습니다.
                 // 삭제된 폴더는 휴지통에도 같은 ID로 남으므로 실제 활성 폴더 목록에서 확인합니다.
@@ -988,6 +993,21 @@ export const handleAddFolder = async () => {
     }
 };
 
+// 제목 충돌이 반복될 때만 임시 색인을 사용하고, 중간에 빈 번호가 있으면 먼저 채웁니다.
+const nextNoteTitle = (notes, base) => {
+    if (!notes.some(note => note.title === base)) return base;
+    const second = `${base} (2)`;
+    if (!notes.some(note => note.title === second)) return second;
+    const titles = new Set();
+    const prefix = `${base} (`;
+    for (const note of notes) {
+        if (typeof note.title === 'string' && note.title.startsWith(prefix)) titles.add(note.title);
+    }
+    let counter = 3;
+    while (titles.has(`${base} (${counter})`)) counter++;
+    return `${base} (${counter})`;
+};
+
 let addNoteLock = false;
 export const handleAddNote = async () => {
     if (addNoteLock) return;
@@ -1023,12 +1043,7 @@ export const handleAddNote = async () => {
                  return null;
             }
             
-            let baseTitle = `${formatDate(now)}의 노트`;
-            let finalTitle = baseTitle;
-            let counter = 2;
-            while (activeFolder.notes.some(note => note.title === finalTitle)) {
-                finalTitle = `${baseTitle} (${counter++})`;
-            }
+            const finalTitle = nextNoteTitle(activeFolder.notes, `${formatDate(now)}의 노트`);
 
             const newNote = { id: newNoteId, title: finalTitle, content: "", createdAt: now, updatedAt: now, isPinned: false };
             
@@ -1775,14 +1790,19 @@ async function saveCurrentNoteDraft() {
     updateSaveStatus('saving');
 
     const { success, payload } = await performTransactionalUpdate(latestData => {
-        let noteToSave = null;
-        let parentFolder = null;
-        for (const folder of latestData.folders) {
-            const note = (Array.isArray(folder.notes) ? folder.notes : []).find(n => n.id === noteIdToSave);
-            if (note) {
-                noteToSave = note;
-                parentFolder = folder;
-                break;
+        // 위치만 힌트로 사용합니다. 저장 대상은 반드시 이번에 읽은 사본에서 확인합니다.
+        const hint = state.noteMap.get(noteIdToSave);
+        let parentFolder = hint && latestData.folders[hint.folderIndex];
+        let noteToSave = parentFolder?.notes?.[hint.noteIndex];
+        if (noteToSave?.id !== noteIdToSave) {
+            noteToSave = null;
+            for (const folder of latestData.folders) {
+                const note = (Array.isArray(folder.notes) ? folder.notes : []).find(n => n.id === noteIdToSave);
+                if (note) {
+                    noteToSave = note;
+                    parentFolder = folder;
+                    break;
+                }
             }
         }
 

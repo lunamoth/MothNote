@@ -3,7 +3,7 @@
 import { state, setState, findFolder, findNote, CONSTANTS } from './state.js';
 import { saveSession } from './storage.js';
 import {
-    searchInput, showConfirm, firstSortedNoteId, showToast
+    searchInput, showConfirm, compareNotes, firstSortedNoteId, showToast
 } from './components.js';
 import { saveCurrentNoteIfChanged, finishPendingRename, toYYYYMMDD, getNotesForDate } from './itemActions.js';
 import { clearSortedNotesCache, filterNotesBySearch } from './renderer.js';
@@ -139,15 +139,27 @@ export const changeActiveNote = async (newNoteId) => {
     return true; // 성공적으로 노트를 변경했음을 반환
 };
 
-// 휴지통은 사용자 정렬을 지원하지 않지만 화면에는 최근 삭제한 항목부터 표시합니다.
-// 기존 선택이 없는 경우에만 목록과 같은 순서로 첫 노트를 찾습니다.
-const firstNoteInDisplayOrder = (notes, folder) => {
-    if (folder?.id !== CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) {
-        return folder?.isSortable === false ? notes[0]?.id ?? null : firstSortedNoteId(notes, state.noteSortOrder);
-    }
+// 목록 전체를 복사하지 않고 이전 선택을 먼저 확인합니다. 없으면 화면과
+// 같은 비교 규칙으로 첫 노트만 찾고, 동점일 때는 원본 순서를 유지합니다.
+const pickNoteInView = (items, folder, preferredId = null, alternateId = null) => {
+    if (!Array.isArray(items) || !items.length) return null;
+    const isTrash = folder?.id === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id;
+    const selectable = item => {
+        const id = String(item?.id ?? '');
+        if (!id) return false;
+        if (state.noteMap.has(id)) return true;
+        return isTrash && item.type !== CONSTANTS.ITEM_TYPE.FOLDER && !Array.isArray(item.notes)
+            && (item.type === CONSTANTS.ITEM_TYPE.NOTE || 'title' in item || 'content' in item);
+    };
+    if (preferredId && items.some(item => item?.id === preferredId && selectable(item))) return preferredId;
+    if (alternateId && items.some(item => item?.id === alternateId && selectable(item))) return alternateId;
     let first = null;
-    for (const note of notes) {
-        if (!first || (note.deletedAt ?? 0) > (first.deletedAt ?? 0)) first = note;
+    for (const item of items) {
+        if (!selectable(item)) continue;
+        if (!isTrash && folder?.isSortable === false) return item.id ?? null;
+        if (!first || (isTrash
+            ? (item.deletedAt ?? 0) > (first.deletedAt ?? 0)
+            : compareNotes(item, first, state.noteSortOrder) < 0)) first = item;
     }
     return first?.id ?? null;
 };
@@ -197,21 +209,7 @@ export const changeActiveFolder = async (newFolderId, options = {}) => {
         return fallbackToAllNotesForMissingFolder(newFolderId);
     }
     
-    const notesInFolder = Array.isArray(folder.notes) ? folder.notes : [];
-    // 휴지통 가상 폴더는 삭제된 폴더/노트를 한 배열에 보관합니다. 자동 선택은 실제 노트만
-    // 대상으로 해야 activeNoteId가 폴더 ID로 오염되지 않습니다.
-    // 검색과 폴더 이동의 선택 가능 여부를 같은 기준으로 검사합니다.
-    const selectableNotesInFolder = getSelectableNotes(notesInFolder, newFolderId);
-    
-    let nextActiveNoteId = null;
-    const lastActiveNoteId = state.lastActiveNotePerFolder[newFolderId];
-
-    if (lastActiveNoteId && selectableNotesInFolder.some(n => n.id === lastActiveNoteId)) {
-        nextActiveNoteId = lastActiveNoteId;
-    } 
-    else if (selectableNotesInFolder.length > 0) {
-        nextActiveNoteId = firstNoteInDisplayOrder(selectableNotesInFolder, folder);
-    }
+    const nextActiveNoteId = pickNoteInView(folder.notes, folder, state.lastActiveNotePerFolder[newFolderId]);
 
     setState({
         activeFolderId: newFolderId,
@@ -226,34 +224,11 @@ export const changeActiveFolder = async (newFolderId, options = {}) => {
     return true;
 };
 
-const getCurrentViewNotes = () => {
-    if (state.dateFilter) {
-        return getNotesForDate(state.dateFilter);
-    }
-    const { item: currentFolder } = findFolder(state.activeFolderId);
-    return currentFolder?.notes ?? [];
-};
-
-// 휴지통 목록은 폴더/노트가 섞여 있어 표시 대상과 편집기 선택 대상이 다릅니다.
-// 검색 결과 자체에는 폴더를 남기되 activeNoteId 후보는 실제 노트만 허용합니다.
-const getSelectableNotes = (items, folderId = state.dateFilter ? null : state.activeFolderId) => {
-    // 입력은 현재 폴더 또는 날짜 필터에서 온 실제 항목입니다. 일반 노트만 들어 있는
-    // 목록을 열거나 검색할 때는 무관한 휴지통 전체를 순회하지 않습니다.
-    return (Array.isArray(items) ? items : []).filter(item => {
-        const id = String(item?.id ?? '');
-        if (!id) return false;
-        if (state.noteMap.has(id)) return true;
-        return folderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id
-            && item.type !== CONSTANTS.ITEM_TYPE.FOLDER && !Array.isArray(item.notes)
-            && (item.type === CONSTANTS.ITEM_TYPE.NOTE || 'title' in item || 'content' in item);
-    });
-};
-
 const handleSearch = (searchTerm) => {
     const previousSearchTerm = state.searchTerm;
     const newState = { searchTerm };
-    const { item: currentFolder } = findFolder(state.activeFolderId);
-    const displayFolder = state.dateFilter ? null : currentFolder;
+    const displayFolder = state.dateFilter ? null : findFolder(state.activeFolderId).item;
+    const sourceNotes = state.dateFilter ? getNotesForDate(state.dateFilter) : (displayFolder?.notes ?? []);
     
     if (searchTerm && !previousSearchTerm) {
         newState.preSearchActiveNoteId = state.activeNoteId;
@@ -262,31 +237,11 @@ const handleSearch = (searchTerm) => {
     let nextActiveNoteId = null;
 
     if (searchTerm) {
-        const sourceNotes = getCurrentViewNotes();
-        const filteredNotes = filterNotesBySearch(sourceNotes, searchTerm);
-        const selectableFilteredNotes = getSelectableNotes(filteredNotes);
-        nextActiveNoteId = firstNoteInDisplayOrder(selectableFilteredNotes, displayFolder);
+        nextActiveNoteId = pickNoteInView(filterNotesBySearch(sourceNotes, searchTerm), displayFolder);
     } else {
         clearSortedNotesCache();
-        const notesInCurrentView = getCurrentViewNotes();
-        const selectableNotesInCurrentView = getSelectableNotes(notesInCurrentView);
-
-        if (state.preSearchActiveNoteId && selectableNotesInCurrentView.some(n => n.id === state.preSearchActiveNoteId)) {
-            nextActiveNoteId = state.preSearchActiveNoteId;
-        } 
-        else {
-            if (!state.dateFilter) {
-                const lastActiveNoteId = state.lastActiveNotePerFolder[state.activeFolderId];
-                if (lastActiveNoteId && selectableNotesInCurrentView.some(n => n.id === lastActiveNoteId)) {
-                    nextActiveNoteId = lastActiveNoteId;
-                }
-            }
-        }
-        
-        if (nextActiveNoteId === null && selectableNotesInCurrentView.length > 0) {
-            nextActiveNoteId = firstNoteInDisplayOrder(selectableNotesInCurrentView, displayFolder);
-        }
-
+        nextActiveNoteId = pickNoteInView(sourceNotes, displayFolder, state.preSearchActiveNoteId,
+            state.dateFilter ? null : state.lastActiveNotePerFolder[state.activeFolderId]);
         newState.preSearchActiveNoteId = null;
     }
 

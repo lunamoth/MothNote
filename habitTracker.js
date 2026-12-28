@@ -2137,26 +2137,14 @@ document.addEventListener('DOMContentLoaded', () => {
             const totalCompletions = completedDates.length;
             if (totalCompletions === 0) return { currentStreak: 0, longestStreak: 0, totalCompletions, completionRate: 0 };
 
-            completedDates.sort((a, b) => a - b);
+            completedDates.sort((a, b) => a.getTime() - b.getTime());
             let longestStreak = 0;
             let currentLongestStreak = 0;
             let lastCompletionDate = null;
 
             for (const date of completedDates) {
-                if (lastCompletionDate && this.getCalendarDayOffset(lastCompletionDate, date) === 1) {
-                    // 연속된 달력 날짜 사이에는 빠뜨릴 수 있는 예정일이 없습니다.
-                    currentLongestStreak++;
-                } else if (lastCompletionDate) {
-                    const gapStart = new Date(lastCompletionDate);
-                    gapStart.setDate(gapStart.getDate() + 1);
-                    const gapEnd = new Date(date);
-                    gapEnd.setDate(gapEnd.getDate() - 1);
-                    const missedPracticeDay = this.getHabitOpportunityCountsByWeekday(habit, gapStart, gapEnd)
-                        .some(count => count > 0);
-                    currentLongestStreak = missedPracticeDay ? 1 : currentLongestStreak + 1;
-                } else {
-                    currentLongestStreak = 1;
-                }
+                currentLongestStreak = lastCompletionDate && !this.hasMissedDayBetween(habit, lastCompletionDate, date)
+                    ? currentLongestStreak + 1 : 1;
                 longestStreak = Math.max(longestStreak, currentLongestStreak);
                 lastCompletionDate = date;
             }
@@ -2462,6 +2450,27 @@ document.addEventListener('DOMContentLoaded', () => {
             const startUtc = Date.UTC(startDate.getFullYear(), startDate.getMonth(), startDate.getDate());
             const endUtc = Date.UTC(endDate.getFullYear(), endDate.getMonth(), endDate.getDate());
             return Math.round((endUtc - startUtc) / 86400000);
+        },
+
+        // 양 끝은 이미 생성일·오늘·예정 요일을 통과한 완료일입니다.
+        // 사이의 예정일 유무만 필요하므로 최대 한 주만 확인합니다.
+        hasMissedDayBetween(habit, previous, current) {
+            const gap = this.getCalendarDayOffset(previous, current);
+            if (gap === 1) return false;
+            const days = habit.frequency?.days;
+            if (gap > 1 && Array.isArray(days) && previous.getTimezoneOffset() === current.getTimezoneOffset()
+                && previous.getHours() === 0 && current.getHours() === 0) {
+                const weekday = previous.getDay();
+                for (let step = 1; step < gap && step <= 7; step++) {
+                    if (days.includes((weekday + step) % 7)) return true;
+                }
+                return false;
+            }
+            // 시간대 오프셋이 달라졌거나 자정이 보정된 구간은 현지 날짜로 다시 계산합니다.
+            const gapStart = new Date(previous), gapEnd = new Date(current);
+            gapStart.setDate(gapStart.getDate() + 1);
+            gapEnd.setDate(gapEnd.getDate() - 1);
+            return this.getHabitOpportunityCountsByWeekday(habit, gapStart, gapEnd).some(count => count > 0);
         },
 
         getHabitOpportunityCountsByWeekday(habit, startDate, endDate) {

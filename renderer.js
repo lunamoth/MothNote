@@ -187,6 +187,20 @@ const _updateFolderListItemElement = (li, item, isBeingRenamed) => {
 
 // 탐색에서 검색한 결과를 렌더러도 재사용합니다. 소문자로 변환한 대용량
 // 본문은 보관하지 않고, 일치 여부와 필요한 본문 위치만 현재 검색에 한해 유지합니다.
+// 한글·숫자와 일부 기호는 소문자 변환으로 새로 생기거나 바뀌지 않습니다.
+// 일치 앞에 소문자로 펼쳐지는 İ가 있으면 기존 변환 문자열의 위치를 그대로 사용합니다.
+const canSearchLiterally = term => /^[가-힣ㄱ-ㅎㅏ-ㅣ0-9 ._/-]+$/.test(term);
+const indexInSearchContent = (content, normalized, literal, basicPattern) => {
+    if (literal) {
+        const index = content.indexOf(normalized);
+        if (index <= 0 || content.lastIndexOf('\u0130', index - 1) < 0) return index;
+    } else if (basicPattern && content.length >= 512
+        && !content.includes('\u0130') && !content.includes('\u212a')) {
+        // İ의 길이 변화와 K→k 변환이 없을 때만 일반 영문 검색을 원문에서 수행합니다.
+        return content.search(basicPattern);
+    }
+    return content.toLowerCase().indexOf(normalized);
+};
 let searchCache = null;
 export const filterNotesBySearch = (source, term) => {
     if (!term) { searchCache = null; return source; }
@@ -195,26 +209,32 @@ export const filterNotesBySearch = (source, term) => {
         return searchCache.result;
     }
     const normalized = term.toLowerCase();
+    const literal = canSearchLiterally(normalized);
+    // 정규식 메타 문자를 포함하지 않는 짧은 영문 검색어만 허용합니다.
+    // /u를 쓰면 ſ처럼 toLowerCase()와 다르게 일치하는 글자가 생깁니다.
+    const basicPattern = !literal && /^[a-z0-9 _/-]{3,32}$/.test(normalized)
+        ? new RegExp(normalized, 'i') : null;
     const positions = new WeakMap();
     // 같은 원본에서 검색어가 길어지면 이전 결과의 부분집합만 확인합니다.
     // 소문자 변환 후의 포함 관계로 검사해 Unicode 및 대소문자도 기존과 동일하게 처리합니다.
     const candidates = searchCache?.source === source && searchCache.generation === generation
         && normalized.includes(searchCache.normalized) ? searchCache.result : source;
     const result = candidates.filter(note => {
-        if ((note.title ?? note.name ?? '').toLowerCase().includes(normalized)) return true;
-        const index = (note.content ?? '').toLowerCase().indexOf(normalized);
+        const title = note.title ?? note.name ?? '';
+        if ((literal ? title : title.toLowerCase()).includes(normalized)) return true;
+        const index = indexInSearchContent(note.content ?? '', normalized, literal, basicPattern);
         if (index < 0) return false;
         positions.set(note, index);
         return true;
     });
-    searchCache = { source, term, generation, normalized, positions, result };
+    searchCache = { source, term, generation, normalized, literal, basicPattern, positions, result };
     return result;
 };
 const getSnippetSearchIndex = (item, content, term) => {
     if (!term || !content) return -1;
     if (searchCache?.term === term && searchCache.generation === state._virtualFolderCache) {
         if (searchCache.positions.has(item)) return searchCache.positions.get(item);
-        const index = content.toLowerCase().indexOf(searchCache.normalized);
+        const index = indexInSearchContent(content, searchCache.normalized, searchCache.literal, searchCache.basicPattern);
         // 제목으로만 검색된 노트와 임시로 유지된 편집 노트도 기존과 같은 위치를 사용합니다.
         searchCache.positions.set(item, index);
         return index;
@@ -224,24 +244,23 @@ const getSnippetSearchIndex = (item, content, term) => {
 
 // 목록을 다시 그리거나 검색어를 바꿔도 동일한 노트의 첫 줄은 재사용합니다.
 // WeakMap은 삭제/교체된 노트의 수명을 연장하지 않으며, 본문 변경 시 즉시 다시 계산합니다.
-let noteSnippetCache = new WeakMap();
-let noteSnippetCacheGeneration = null;
-let noteSnippetCacheSize = 0;
+// 세대 키를 강하게 보관하면 이전 날짜 색인에 든 모든 노트까지 남을 수 있습니다.
+const snippetsByGeneration = new WeakMap();
 const getCachedNoteSnippet = (item, content) => {
     // 짧은 본문은 색인 관리보다 직접 조회가 가볍습니다. 큰 목록에서도
     // 세대당 최대 4096개만 캐시해 추가 메모리 비용을 제한합니다.
     if (content.length < 1024) return getFirstNonEmptyLineSnippet(content);
-    if (noteSnippetCacheGeneration !== noteMapGeneration) {
-        noteSnippetCache = new WeakMap();
-        noteSnippetCacheGeneration = noteMapGeneration;
-        noteSnippetCacheSize = 0;
+    let cache = snippetsByGeneration.get(noteMapGeneration);
+    if (!cache) {
+        cache = { entries: new WeakMap(), size: 0 };
+        snippetsByGeneration.set(noteMapGeneration, cache);
     }
-    const cached = noteSnippetCache.get(item);
+    const cached = cache.entries.get(item);
     if (cached?.content === content) return cached.snippet;
     const snippet = getFirstNonEmptyLineSnippet(content);
-    if (cached || noteSnippetCacheSize < 4096) {
-        if (!cached) noteSnippetCacheSize++;
-        noteSnippetCache.set(item, { content, snippet });
+    if (cached || cache.size < 4096) {
+        if (!cached) cache.size++;
+        cache.entries.set(item, { content, snippet });
     }
     return snippet;
 };
@@ -644,6 +663,36 @@ const patchSavedNoteRows = (previous, items) => {
 // 같은 정렬 결과에서 편집을 시작하거나 선택만 바꾸면 기존 행을 그대로 둡니다.
 // 새 저장본은 표시 조건을 재검사하고, 검색·이름 편집·폴더가 바뀌면 목록을 다시 구성합니다.
 let lastNoteList = null;
+// 키보드 탐색 중 재정렬·삭제가 끝났을 수 있어, 현재 목록에 붙어 있는 행만 반환합니다.
+export const getRenderedNoteRow = id => {
+    const row = lastNoteList?.rows.get(id);
+    return row && row.parentElement === noteList && row.dataset.id === id ? row : null;
+};
+
+// 정렬 기준만 바뀌면 기존 행을 새 순서로 조립합니다.
+// 편집·포커스·드래그 중이거나 임시 검색 행이 있으면 원래의 전체 렌더를 사용합니다.
+const reorderNoteRows = (previous, items) => {
+    if (!previous || previous.items.length !== items.length || previous.rows.size !== items.length
+        || previous.active !== state.activeNoteId || previous.folderId !== state.activeFolderId
+        || previous.favorites !== state.favorites || previous.searchTerm !== state.searchTerm
+        || previous.renaming || state.renamingItemId || state.isPerformingOperation
+        || noteList.contains(document.activeElement)
+        || noteList.querySelector('.dragging, .drag-over-indicator, .ripple, [contenteditable="true"]')) return false;
+    for (const item of items) {
+        if (!getRenderedNoteRow(item.id)) return false;
+    }
+    const fragment = document.createDocumentFragment();
+    noteList.replaceChildren();
+    items.forEach((item, index) => {
+        const row = previous.rows.get(item.id);
+        row.classList.toggle('defer-layout', index >= 32);
+        fragment.appendChild(row);
+    });
+    noteList.replaceChildren(fragment);
+    updatePinDivider(noteList, items);
+    return true;
+};
+
 export const renderNotes = () => {
     const viewData = getActiveViewData();
     
@@ -653,6 +702,8 @@ export const renderNotes = () => {
     
     if (viewData.needsFolderSelection) {
         lastNoteList = null;
+        clearSortedNotesCache();
+        sortedNotesCache.result = null;
         notesPanelTitle.textContent = '📝 노트';
         noteList.innerHTML = `<p class="placeholder" style="padding:12px; font-size:14px;">👈 먼저 폴더를<br>선택해주세요.</p>`;
         return;
@@ -662,6 +713,9 @@ export const renderNotes = () => {
     notesPanelTitle.title = viewData.name.replace(/^[^\w\s]+/, '').trim();
 
     const sourceNotes = viewData.notes;
+    const orderOnly = viewData.isSortable && sortedNotesCache.sourceNotes === sourceNotes
+        && sortedNotesCache.searchTerm === state.searchTerm && sortedNotesCache.sortOrder !== state.noteSortOrder
+        && lastNoteList?.items === sortedNotesCache.result;
     let sortedNotes;
     
     if ( sortedNotesCache.sourceNotes === sourceNotes && sortedNotesCache.searchTerm === state.searchTerm && sortedNotesCache.sortOrder === state.noteSortOrder ) {
@@ -737,8 +791,9 @@ export const renderNotes = () => {
             lastNoteList.active = state.activeNoteId;
         }
     } else {
-        const rows = patchSavedNoteRows(lastNoteList, sortedNotes)
-            ? lastNoteList.rows : renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
+        const reused = (orderOnly && reorderNoteRows(lastNoteList, sortedNotes))
+            || patchSavedNoteRows(lastNoteList, sortedNotes);
+        const rows = reused ? lastNoteList.rows : renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
         lastNoteList = {
             rows, items: sortedNotes, folderId: state.activeFolderId, active: state.activeNoteId,
             renaming: state.renamingItemId, favorites: state.favorites, searchTerm: state.searchTerm
