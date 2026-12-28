@@ -1,6 +1,6 @@
 // renderer.js
 
-import { state, setState, findFolder, findNote, CONSTANTS } from './state.js';
+import { state, setState, findFolder, findNote, CONSTANTS, noteMapGeneration } from './state.js';
 import {
     folderList, noteList, addNoteBtn, emptyTrashBtn, notesPanelTitle, noteSortSelect,
     editorContainer, placeholderContainer, noteTitleInput, noteContentTextarea, noteContentView,
@@ -120,16 +120,19 @@ const highlightText = (container, text, term) => {
         return;
     }
 
-    const fragment = document.createDocumentFragment();
-
-    // [성능 개선] 기존 split 방식 대신 exec 루프를 사용하여 대용량 텍스트 하이라이트 성능을 개선합니다.
     const regex = getHighlightRegex(term);
-
+    let match = regex.exec(safeText);
+    // 제목 또는 본문 한쪽만 일치할 때는 나머지 표시 문자열을 그대로 씁니다.
+    // 일치가 없으면 불필요한 Fragment와 Text 노드를 만들지 않습니다.
+    if (!match) {
+        container.textContent = safeText;
+        return;
+    }
+    const fragment = document.createDocumentFragment();
     let lastIndex = 0;
     let highlightedCount = 0;
-    let match;
 
-    while (highlightedCount < MAX_HIGHLIGHT_MATCHES && (match = regex.exec(safeText)) !== null) {
+    do {
         // 마지막 인덱스와 현재 찾은 부분 사이의 텍스트 (일치하지 않는 부분)
         if (match.index > lastIndex) {
             fragment.appendChild(document.createTextNode(safeText.substring(lastIndex, match.index)));
@@ -142,7 +145,7 @@ const highlightText = (container, text, term) => {
 
         lastIndex = regex.lastIndex;
         highlightedCount += 1;
-    }
+    } while (highlightedCount < MAX_HIGHLIGHT_MATCHES && (match = regex.exec(safeText)) !== null);
 
     // 마지막으로 찾은 부분 이후의 나머지 텍스트
     if (lastIndex < safeText.length) {
@@ -219,6 +222,30 @@ const getSnippetSearchIndex = (item, content, term) => {
     return content.toLowerCase().indexOf(term.toLowerCase());
 };
 
+// 목록을 다시 그리거나 검색어를 바꿔도 동일한 노트의 첫 줄은 재사용합니다.
+// WeakMap은 삭제/교체된 노트의 수명을 연장하지 않으며, 본문 변경 시 즉시 다시 계산합니다.
+let noteSnippetCache = new WeakMap();
+let noteSnippetCacheGeneration = null;
+let noteSnippetCacheSize = 0;
+const getCachedNoteSnippet = (item, content) => {
+    // 짧은 본문은 색인 관리보다 직접 조회가 가볍습니다. 큰 목록에서도
+    // 세대당 최대 4096개만 캐시해 추가 메모리 비용을 제한합니다.
+    if (content.length < 1024) return getFirstNonEmptyLineSnippet(content);
+    if (noteSnippetCacheGeneration !== noteMapGeneration) {
+        noteSnippetCache = new WeakMap();
+        noteSnippetCacheGeneration = noteMapGeneration;
+        noteSnippetCacheSize = 0;
+    }
+    const cached = noteSnippetCache.get(item);
+    if (cached?.content === content) return cached.snippet;
+    const snippet = getFirstNonEmptyLineSnippet(content);
+    if (cached || noteSnippetCacheSize < 4096) {
+        if (!cached) noteSnippetCacheSize++;
+        noteSnippetCache.set(item, { content, snippet });
+    }
+    return snippet;
+};
+
 const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
     const nameSpan = li.querySelector('.item-name');
     const snippetDiv = li.querySelector('.item-snippet');
@@ -285,7 +312,7 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
         snippetText = (start > 0 ? '...' : '') + content.substring(start, end) + (end < content.length ? '...' : '');
         showSnippet = true;
     } else if (content) {
-        const firstNonEmptyLine = getFirstNonEmptyLineSnippet(content);
+        const firstNonEmptyLine = getCachedNoteSnippet(item, content);
 
         if (firstNonEmptyLine) {
             snippetText = firstNonEmptyLine;

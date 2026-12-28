@@ -100,14 +100,29 @@ export const toYYYYMMDD = (dateInput) => {
 // 날짜별 파생 인덱스를 달력과 날짜 필터가 공유합니다. 데이터 세대 또는 시간대가
 // 바뀌면 다시 구성하며, 원본 노트와 순서는 그대로 유지합니다.
 const dateViewCache = new WeakMap();
+// 노트 수정 후 새 저장 객체/색인이 만들어져도 생성 시각은 대개 그대로입니다.
+// 원본 노트나 본문을 잡아 두지 않고 동일 시간대의 숫자 시각→날짜 변환만 보존합니다.
+let creationDateKeyZone = null;
+const creationDateKeys = new Map();
+const getCreationDateKey = (createdAt) => {
+    if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return toYYYYMMDD(createdAt);
+    if (creationDateKeys.has(createdAt)) return creationDateKeys.get(createdAt);
+    const date = toYYYYMMDD(createdAt);
+    if (creationDateKeys.size < 4096) creationDateKeys.set(createdAt, date);
+    return date;
+};
 const getDateViewIndex = () => {
     const generation = noteMapGeneration;
     const zone = new Intl.DateTimeFormat().resolvedOptions().timeZone;
+    if (creationDateKeyZone !== zone) {
+        creationDateKeyZone = zone;
+        creationDateKeys.clear();
+    }
     const cached = dateViewCache.get(generation);
     if (cached?.zone === zone) return cached;
     const byDate = new Map();
     for (const { note } of state.noteMap.values()) {
-        const date = toYYYYMMDD(note.createdAt);
+        const date = getCreationDateKey(note.createdAt);
         let notes = byDate.get(date);
         if (!notes) byDate.set(date, notes = []);
         notes.push(note);

@@ -987,7 +987,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 입력·저장·자정 이후의 호출은 항상 다시 계산합니다.
                 this._renderCalculationCache = {
                     stats: new Map(), createdDates: new Map(), countableDates: new Map(),
-                    dateStrings: new Map(), parsedDates: new Map(),
+                    dateStrings: new Map(), parsedDates: new Map(), reportDays: new Map(),
                     today: this.normalizeLocalDate(new Date()), heatmap: null
                 };
                 try {
@@ -1140,6 +1140,9 @@ document.addEventListener('DOMContentLoaded', () => {
             // 월간 화면에서 정렬·통계 계산은 날짜마다 달라지지 않습니다.
             // 완료율/연속 기록순 정렬을 28~31회 반복하면 기록이 많을 때 렌더링이 크게 지연됩니다.
             const visibleHabits = this.getFilteredHabits();
+            // 한 달에 같은 이름을 최대 31회 정제하지 않습니다. 원본 이름이 아닌
+            // 기존 escapeHTML 결과를 이번 렌더에서만 사용합니다.
+            const calendarNames = new Map();
             const todayKey = this.getDateString(new Date());
             let startDayOffset = firstDayOfMonth.getDay();
             for (let i = 0; i < startDayOffset; i++) { html += `<div class="calendar-day other-month"></div>`; }
@@ -1159,7 +1162,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     <div class="calendar-day ${isToday ? 'today' : ''}">
                         <div class="day-number ${dayClass}">${i}</div> 
                         <div class="calendar-habit-list">
-                            ${habitsForDay.map(habit => this.getHabitHTMLForCalendar(habit, dateStr)).join('')}
+                            ${habitsForDay.map(habit => {
+                                if (!calendarNames.has(habit)) calendarNames.set(habit, this.escapeHTML(habit.name));
+                                return this.getHabitHTMLForCalendar(habit, dateStr, calendarNames.get(habit));
+                            }).join('')}
                         </div>
                     </div>`;
             }
@@ -1410,9 +1416,8 @@ document.addEventListener('DOMContentLoaded', () => {
         },
 
         // ----- HTML CHUNKS -----
-        getHabitHTMLForCalendar(habit, dateStr) {
+        getHabitHTMLForCalendar(habit, dateStr, safeName = this.escapeHTML(habit.name)) {
             const isCompleted = this.isHabitCompletedOn(habit, dateStr);
-            const safeName = this.escapeHTML(habit.name);
             return `<div class="habit-on-calendar ${isCompleted ? 'completed' : ''}" data-habit-id="${habit.id}" data-date="${dateStr}">${safeName}</div>`;
         },
         
@@ -1498,15 +1503,41 @@ document.addEventListener('DOMContentLoaded', () => {
             return { totalPossible, totalCompleted, rate };
         },
         
+        getReportDays(startDate, endDate) {
+            const cache = this._renderCalculationCache?.reportDays;
+            if (!cache || this.state.habits.length < 2
+                || !(startDate instanceof Date) || !(endDate instanceof Date)) return null;
+            const start = startDate.getTime(), end = endDate.getTime();
+            if (!Number.isFinite(start) || !Number.isFinite(end) || end < start
+                || end - start > 368 * 86400000) return null;
+            const key = `${start}:${end}`;
+            if (cache.has(key)) return cache.get(key);
+            if (cache.size >= 4) return null;
+            const dates = [];
+            // 현지 날짜 이동을 그대로 사용해 DST, 월말, 윤년의 기존 기준을 보존합니다.
+            for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
+                dates.push({ date: new Date(d), dateStr: this.getDateString(d) });
+            }
+            cache.set(key, dates);
+            return dates;
+        },
+
         calculateHabitPerformance(habit, startDate, endDate) {
             let possible = 0;
             let completed = 0;
-            for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
-                if (this.isHabitCountableOnDate(habit, d)) {
+            const days = this.getReportDays(startDate, endDate);
+            if (days) {
+                for (const { date, dateStr } of days) {
+                    if (!this.isHabitCountableOnDate(habit, date)) continue;
                     possible++;
-                    if (this.isHabitCompletedOn(habit, this.getDateString(d))) {
-                        completed++;
-                    }
+                    if (this.isHabitCompletedOn(habit, dateStr)) completed++;
+                }
+            } else {
+                // 비렌더링 호출이나 비정상적으로 긴 범위는 기존 메모리 사용량을 유지합니다.
+                for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
+                    if (!this.isHabitCountableOnDate(habit, d)) continue;
+                    possible++;
+                    if (this.isHabitCompletedOn(habit, this.getDateString(d))) completed++;
                 }
             }
             const rate = possible > 0 ? Math.round((completed / possible) * 100) : 0;

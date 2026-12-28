@@ -4351,7 +4351,13 @@
      }
      function representative(hours){
       const codes=new Map();for(const h of hours){if(finite(h.weather_code))codes.set(h.weather_code,(codes.get(h.weather_code)||0)+1)}
-      return [...codes.entries()].sort((a,b)=>b[1]-a[1]||b[0]-a[0])[0]?.[0]??null;
+      // 최빈값만 필요하므로 전체 정렬과 entries 배열을 만들지 않습니다.
+      // 기존 동률 우선순위(큰 날씨 코드)도 그대로 유지합니다.
+      let best=null,bestCount=0;
+      for(const [code,count] of codes){
+       if(count>bestCount||(count===bestCount&&code>best)){best=code;bestCount=count}
+      }
+      return best;
      }
      function applyData(data,at){
       validate(data);
@@ -4411,10 +4417,14 @@
      function renderDaily(){
        const today=todayLocal();
        const temperaturesByDate=new Map(state.days.map(d=>[d,dayTemps(d)]));
-       const periodsByDate=new Map(state.days.map(d=>{const hours=hoursFor(d);return[d,[hours.filter(h=>h.hour<12),hours.filter(h=>h.hour>=12)]]}));
-       const needsLongWeather=state.days.some(d=>periodsByDate.get(d).some(hours=>wxName(representative(hours)).split(/\s+/).length>=3));
+       const periodsByDate=new Map(state.days.map(d=>{
+        const hours=hoursFor(d),am=[],pm=[];
+        for(const h of hours){if(h.hour<12)am.push(h);else if(h.hour>=12)pm.push(h)}
+        return[d,[representative(am),representative(pm)]];
+       }));
+       const needsLongWeather=state.days.some(d=>periodsByDate.get(d).some(code=>wxName(code).split(/\s+/).length>=3));
        $('daily').innerHTML='<div class="daily-grid'+(needsLongWeather?' long-weather-grid':'')+'" role="group" aria-label="날짜별 예보 선택">'+state.days.map((d,i)=>{
-        const [am,pm]=periodsByDate.get(d),a=representative(am),p=representative(pm),{min,max}=temperaturesByDate.get(d);
+        const [a,p]=periodsByDate.get(d),{min,max}=temperaturesByDate.get(d);
         const pa=periodPrecipitationProbability(state.data.hourly,d,0);
         const pp=periodPrecipitationProbability(state.data.hourly,d,12);
         const active=d===state.date,delta=Math.round((dayObj(d)-dayObj(today))/86400000),rel=delta===0?'오늘':delta===1?'내일':delta===2?'모레':delta>2?delta+'일 후':weekday(d)+'요일';
@@ -4805,7 +4815,11 @@
       if(initialChart?.querySelector('svg[aria-hidden="true"]'))initialChart.innerHTML=chart(hours);
       const timeline=$('timeline');
       buildReadingHeader(currentHour,sample,tooltips);
-      timeline.addEventListener('scroll',()=>{updateScrollButtons();scheduleReadingBar()},{passive:true});
+      // 동일 프레임의 연속 스크롤은 가장 최근 위치에서 한 번만 계산합니다.
+      const scheduleTimelineScroll=scheduleLayoutUpdate(()=>{
+       if($('timeline')===timeline)updateScrollButtons();
+      });
+      timeline.addEventListener('scroll',()=>{scheduleTimelineScroll();scheduleReadingBar()},{passive:true});
       if(!reset)timeline.scrollLeft=old;
       else if(state.date===dateOf(local)&&def){requestAnimationFrame(()=>{if($('timeline')===timeline)scrollToHour(def.t,false)})}
       else timeline.scrollLeft=0;
@@ -4959,7 +4973,7 @@
       }
       if(hint.textContent!==label)hint.textContent=label;
      }
-     $('dailyScroll').addEventListener('scroll',updateDailyScroll,{passive:true});
+     $('dailyScroll').addEventListener('scroll',scheduleLayoutUpdate(updateDailyScroll),{passive:true});
      for(const [id,dir] of [['earlierDays',-1],['laterDays',1]])$(id).addEventListener('click',()=>{const el=$('dailyScroll');el.scrollBy({left:dir*el.clientWidth*.7,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})});
      // 시간 버튼은 가로 한 줄에 시각순으로 놓입니다. 경계 칸의 실제 좌표를 읽어
      // 소수점 배율에서도 중앙점이 보이는 처음과 끝을 찾습니다.
@@ -4981,10 +4995,14 @@
       return start<end?[buttons[start].dataset.hour,buttons[end-1].dataset.hour]:[];
      }
      function updateScrollButtons(){
-      const tl=$('timeline'),nav=$('timeNavigator');nav.hidden=!tl;
+      const tl=$('timeline'),nav=$('timeNavigator');
+      if(nav.hidden!==!tl)nav.hidden=!tl;
       if(!tl)return;
-      $('backScroll').disabled=tl.scrollLeft<=1;
-      $('forwardScroll').disabled=tl.scrollLeft+tl.clientWidth>=tl.scrollWidth-1;
+      const back=$('backScroll'),forward=$('forwardScroll');
+      const left=tl.scrollLeft,width=tl.clientWidth;
+      const atStart=left<=1,atEnd=left+width>=tl.scrollWidth-1;
+      if(back.disabled!==atStart)back.disabled=atStart;
+      if(forward.disabled!==atEnd)forward.disabled=atEnd;
       // Display only hours whose cell centers are visible; tolerate extremely narrow viewports.
       const [first,last]=visibleHours(tl);
       const hm=t=>t.slice(11,13)+'시',dt=t=>niceDate(dateOf(t))+' ('+weekday(dateOf(t))+')';

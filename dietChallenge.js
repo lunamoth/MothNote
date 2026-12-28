@@ -5365,14 +5365,19 @@
                 const windowMinTime = sevenDaysAgo.getTime();
                 while(windowEnd < recordTimes.length && recordTimes[windowEnd] <= currentTime) windowEnd++;
                 while(windowStart < windowEnd && recordTimes[windowStart] < windowMinTime) windowStart++;
-                const windowData = records.slice(from + windowStart, from + windowEnd);
-                
-                if(windowData.length > 0) {
-                     const weights = windowData.map(r => r.weight);
-                     const mean = weights.reduce((acc, cur) => acc + cur, 0) / weights.length;
+                const count = windowEnd - windowStart;
+                if (count > 0) {
+                     // 기존 합산 순서와 분산 수식은 유지하고, 각 날짜마다 slice/map
+                     // 배열을 두 개 만드는 비용만 제거합니다.
+                     const start = from + windowStart, end = from + windowEnd;
+                     let sum = 0;
+                     for (let j = start; j < end; j++) sum += records[j].weight;
+                     const mean = sum / count;
                      trend.push({ x: data[i].date, y: mean });
 
-                     const variance = weights.reduce((acc, val) => acc + Math.pow(val - mean, 2), 0) / weights.length;
+                     let squaredDifferenceSum = 0;
+                     for (let j = start; j < end; j++) squaredDifferenceSum += Math.pow(records[j].weight - mean, 2);
+                     const variance = squaredDifferenceSum / count;
                      const stdDev = Math.sqrt(variance);
                      upperBand.push({ x: data[i].date, y: mean + (2 * stdDev) });
                      lowerBand.push({ x: data[i].date, y: mean - (2 * stdDev) });
