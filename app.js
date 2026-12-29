@@ -113,8 +113,17 @@ const isSameWeatherLocation = (a = {}, b = {}) => {
         && getWeatherLocationKey(a) === getWeatherLocationKey(b);
 };
 
+// 탭 복귀 때 다른 탭이 갱신한 원문은 항상 확인합니다. 같을 때만 마지막 검증 결과를
+// 재사용하고, 유효 기간과 현재 위치는 매번 확인합니다.
+let lastWeatherRead = null;
 const readDashboardWeatherCache = (cacheKey, weatherSettings) => {
     const rawCache = localStorage.getItem(cacheKey);
+    if (lastWeatherRead && rawCache === lastWeatherRead.raw) {
+        const value = lastWeatherRead.value;
+        return value.lat === toFiniteDashboardWeatherNumber(weatherSettings?.lat)
+            && value.lon === toFiniteDashboardWeatherNumber(weatherSettings?.lon) ? value : null;
+    }
+    lastWeatherRead = null;
     if (!rawCache) return null;
 
     let cachedData;
@@ -151,7 +160,7 @@ const readDashboardWeatherCache = (cacheKey, weatherSettings) => {
         return null;
     }
 
-    return {
+    const value = {
         timestamp,
         lat: cachedLat,
         lon: cachedLon,
@@ -160,6 +169,8 @@ const readDashboardWeatherCache = (cacheKey, weatherSettings) => {
             temp: Math.round(temp)
         }
     };
+    if (rawCache.length <= 2048) lastWeatherRead = { raw: rawCache, value };
+    return value;
 };
 
 const formatWeatherCacheAge = (ageMs) => {
@@ -1489,10 +1500,17 @@ const handleListClick = async (e, type) => {
     }
 };
 
+let currentDropTarget = null;
+const clearNoteDropTarget = () => {
+    currentDropTarget?.classList.remove(CONSTANTS.CLASSES.DROP_TARGET);
+    currentDropTarget = null;
+};
+
 const setupDragAndDrop = (listElement, type) => {
     if (!listElement) return;
 
     let dragOverIndicator;
+    let dragStartTimer = null;
     const getDragOverIndicator = () => {
         if (!dragOverIndicator) {
             dragOverIndicator = document.createElement('li');
@@ -1517,7 +1535,11 @@ const setupDragAndDrop = (listElement, type) => {
 
         e.dataTransfer.effectAllowed = 'move';
         e.dataTransfer.setData('text/plain', draggedItemInfo.id);
-        setTimeout(() => li.classList.add(CONSTANTS.CLASSES.DRAGGING), 0);
+        clearTimeout(dragStartTimer);
+        dragStartTimer = setTimeout(() => {
+            dragStartTimer = null;
+            if (li.parentElement === listElement) li.classList.add(CONSTANTS.CLASSES.DRAGGING);
+        }, 0);
     });
 
     listElement.addEventListener('dragover', e => {
@@ -1603,26 +1625,18 @@ const setupDragAndDrop = (listElement, type) => {
     });
 
     listElement.addEventListener('dragend', () => {
+        // 즉시 취소된 드래그가 나중에 다시 표시되거나 이전 폴더 행을 붙잡지 않도록 합니다.
+        clearTimeout(dragStartTimer);
+        dragStartTimer = null;
         const li = listElement.querySelector(`.${CONSTANTS.CLASSES.DRAGGING}`);
         if (li) li.classList.remove(CONSTANTS.CLASSES.DRAGGING);
-        getDragOverIndicator().remove();
-        if (folderList) {
-            folderList.querySelector(`.${CONSTANTS.CLASSES.DROP_TARGET}`)?.classList.remove(CONSTANTS.CLASSES.DROP_TARGET);
-        }
+        dragOverIndicator?.remove();
+        clearNoteDropTarget();
         draggedItemInfo = { id: null, type: null, sourceFolderId: null };
     });
 };
 const setupNoteToFolderDrop = () => {
     if (!folderList) return;
-
-    let currentDropTarget = null;
-
-    const clearNoteDropTarget = () => {
-        if (currentDropTarget) {
-            currentDropTarget.classList.remove(CONSTANTS.CLASSES.DROP_TARGET);
-            currentDropTarget = null;
-        }
-    };
 
     const getValidNoteDropTarget = (eventTarget) => {
         if (draggedItemInfo.type !== CONSTANTS.ITEM_TYPE.NOTE) return null;
@@ -1647,7 +1661,9 @@ const setupNoteToFolderDrop = () => {
             clearNoteDropTarget();
         }
         currentDropTarget = targetFolderLi;
-        currentDropTarget.classList.add(CONSTANTS.CLASSES.DROP_TARGET);
+        if (!targetFolderLi.classList.contains(CONSTANTS.CLASSES.DROP_TARGET)) {
+            targetFolderLi.classList.add(CONSTANTS.CLASSES.DROP_TARGET);
+        }
     };
 
     folderList.addEventListener('dragenter', e => {

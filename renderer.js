@@ -30,7 +30,12 @@ const HIGHLIGHT_TERM_MAX_LENGTH = 50; // [버그 수정] 하이라이트를 적�
 const MAX_HIGHLIGHT_MATCHES = 200;
 const NOTE_SNIPPET_MAX_LENGTH = 180;
 
-// 문자마다 정규식을 다시 호출하거나 단어·줄 배열을 만들지 않습니다.
+// ECMAScript의 \s와 같은 공백을 사용합니다. U+2028/2029는 단어만 구분합니다.
+const isWordSpace = c => c === 32 || (c >= 9 && c <= 13)
+    || (c >= 160 && (c === 160 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a)
+        || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff));
+
+// 짧은 메모와 일반 문서는 한 번의 순회로 단어와 줄을 함께 셉니다.
 // 줄바꿈은 CRLF 한 쌍을 한 줄로 계산하며, 글자 수는 원문 길이를 그대로 사용합니다.
 let lastTextStatistics = null;
 const getTextStatistics = (content) => {
@@ -39,10 +44,28 @@ const getTextStatistics = (content) => {
     if (lastTextStatistics?.text === text) return lastTextStatistics.result;
     let wordCount = 0;
     let lineCount = text ? 1 : 0;
-    const words = /\S+/g;
-    const breaks = /\r\n?|\n/g;
-    while (words.test(text)) wordCount++;
-    while (breaks.test(text)) lineCount++;
+    if (text.length > 128 && !/\s/.test(text)) {
+        // 공백 없는 긴 주소 등은 개행도 없는 한 단어입니다.
+        wordCount = 1;
+    } else if (text.length <= 128 || /\S\s/.test(text.slice(0, 128))) {
+        let inWord = false;
+        for (let i = 0; i < text.length; i++) {
+            const c = text.charCodeAt(i);
+            if (isWordSpace(c)) {
+                if (c === 13 || (c === 10 && text.charCodeAt(i - 1) !== 13)) lineCount++;
+                inWord = false;
+            } else if (!inWord) {
+                wordCount++;
+                inWord = true;
+            }
+        }
+    } else {
+        // 앞부분에 단어 경계가 드문 긴 문자열에는 기존 정규식을 사용합니다.
+        const words = /\S+/g;
+        const breaks = /\r\n?|\n/g;
+        while (words.test(text)) wordCount++;
+        while (breaks.test(text)) lineCount++;
+    }
     const result = { charCount: text.length, wordCount, lineCount };
     lastTextStatistics = { text, result };
     return result;
@@ -189,15 +212,27 @@ const _updateFolderListItemElement = (li, item, isBeingRenamed) => {
 // 본문은 보관하지 않고, 일치 여부와 필요한 본문 위치만 현재 검색에 한해 유지합니다.
 // 한글·숫자와 일부 기호는 소문자 변환으로 새로 생기거나 바뀌지 않습니다.
 // 일치 앞에 소문자로 펼쳐지는 İ가 있으면 기존 변환 문자열의 위치를 그대로 사용합니다.
-const canSearchLiterally = term => /^[가-힣ㄱ-ㅎㅏ-ㅣ0-9 ._/-]+$/.test(term);
+const canSearchLiterally = term => /^[가-힣ㄱ-ㅎㅏ-ㅣぁ-ゖァ-ヺー一-鿿0-9 ._/-]+$/.test(term);
 const indexInSearchContent = (content, normalized, literal, basicPattern) => {
     if (literal) {
         const index = content.indexOf(normalized);
-        if (index <= 0 || content.lastIndexOf('\u0130', index - 1) < 0) return index;
-    } else if (basicPattern && content.length >= 512
-        && !content.includes('\u0130') && !content.includes('\u212a')) {
-        // İ의 길이 변화와 K→k 변환이 없을 때만 일반 영문 검색을 원문에서 수행합니다.
-        return content.search(basicPattern);
+        if (index <= 0) return index;
+        if (index < 64 || index < content.length / 4) {
+            if (content.lastIndexOf('\u0130', index - 1) < 0) return index;
+        } else {
+            const expanded = content.indexOf('\u0130');
+            if (expanded < 0 || expanded > index) return index;
+        }
+    } else if (basicPattern && content.length >= 512) {
+        const index = content.search(basicPattern);
+        // 일치한 지점 뒤의 İ·K는 최초 위치에 영향을 주지 않습니다.
+        if (index === 0) return index;
+        if (index > 0 && index < 64) {
+            if (content.lastIndexOf('\u0130', index - 1) < 0
+                && content.lastIndexOf('\u212a', index - 1) < 0) return index;
+        } else if (!content.includes('\u0130') && !content.includes('\u212a')) {
+            return index;
+        }
     }
     return content.toLowerCase().indexOf(normalized);
 };
@@ -210,9 +245,9 @@ export const filterNotesBySearch = (source, term) => {
     }
     const normalized = term.toLowerCase();
     const literal = canSearchLiterally(normalized);
-    // 정규식 메타 문자를 포함하지 않는 짧은 영문 검색어만 허용합니다.
+    // 정규식 메타 문자를 포함하지 않는 짧은 영문·한글 혼합 검색어만 허용합니다.
     // /u를 쓰면 ſ처럼 toLowerCase()와 다르게 일치하는 글자가 생깁니다.
-    const basicPattern = !literal && /^[a-z0-9 _/-]{3,32}$/.test(normalized)
+    const basicPattern = !literal && /^[a-z가-힣ㄱ-ㅎㅏ-ㅣ0-9 _/-]{3,32}$/.test(normalized)
         ? new RegExp(normalized, 'i') : null;
     const positions = new WeakMap();
     // 같은 원본에서 검색어가 길어지면 이전 결과의 부분집합만 확인합니다.
@@ -820,6 +855,11 @@ export const renderEditor = async () => {
     const renderRevision = ++renderEditorRevision;
     const activeNoteIdAtStart = state.activeNoteId;
     const { item: activeNote, isInTrash } = findNote(activeNoteIdAtStart);
+    // 편집 모드로 돌아가면 파싱 캐시도 폐기하므로 이전 미리보기 DOM을 보관할 이유가 없습니다.
+    // 편집기 값과 선택 영역은 그대로 두고, 재진입 시 기존 정제 절차를 거칩니다.
+    if ((!activeNote || !state.isMarkdownView) && noteContentView?.firstChild) {
+        noteContentView.replaceChildren();
+    }
 
     const markdownToggleBtn = document.getElementById('markdown-toggle-btn');
     if (markdownToggleBtn) {

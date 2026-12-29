@@ -226,9 +226,11 @@ const _showSingleModal = ({ type, title, message = '', placeholder = '', initial
             let result = modal.returnValue === 'cancel' ? cancelResult : null;
             if (modal.returnValue === 'confirm') {
                 if (type === CONSTANTS.MODAL_TYPE.PROMPT) result = modalInput.value;
-                else if (message instanceof Node && message.querySelector('select')) result = message.querySelector('select').value;
+                else if (message instanceof Node) result = message.querySelector('select')?.value ?? true;
                 else result = true;
             }
+            // 결과를 읽은 뒤 닫힌 대화상자에 폴더 옵션·안내 목록이 남지 않게 합니다.
+            if (message instanceof Node || isHtml) modalMessage.replaceChildren();
             resolve(result);
         };
 
@@ -286,18 +288,19 @@ export const showFolderSelectPrompt = async ({ title, message }) => {
     const select = document.createElement('select');
     select.className = 'modal-input';
 
-    const realFolders = state.folders.filter(folder => !Object.values(CONSTANTS.VIRTUAL_FOLDERS).some(vf => vf.id === folder.id));
-    realFolders.forEach(folder => {
+    const virtualIds = new Set(Object.values(CONSTANTS.VIRTUAL_FOLDERS).map(vf => vf.id));
+    for (const folder of state.folders) {
+        if (virtualIds.has(folder.id)) continue;
         const option = document.createElement('option');
         option.value = folder.id;
         option.textContent = `📁 ${folder.name}`;
         select.appendChild(option);
-    });
+    }
 
     formContent.appendChild(messageP);
     formContent.appendChild(select);
     
-    if (realFolders.length === 0) {
+    if (!select.firstElementChild) {
         messageP.textContent = '노트를 복원할 폴더가 없습니다. 먼저 새 폴더를 만들어주세요.';
         select.style.display = 'none';
         await showAlert({ title, message: formContent, confirmText: '✅ 확인' });

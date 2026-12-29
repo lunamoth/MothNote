@@ -4837,8 +4837,11 @@
       $('detailHint').textContent='↔ 가로 스크롤 · 수치 클릭으로 해당 시각 강조 · 세로 스크롤 시 날짜·시각 고정'+(state.step===3?' · 강수량: 직전 3시간 누적 · 강수확률: 3시간 내 시간별 최대값':' · 00~23시 전체 예보');
       updateControls();requestAnimationFrame(()=>{updateScrollButtons();scheduleReadingBar()})
      }
-     let readingFrame=0;
-     function hideReadingBar(){$('readingBar').hidden=true}
+     let readingFrame=0,lastReadingLayout=null;
+     function hideReadingBar(){
+      const bar=$('readingBar');
+      if(!bar.hidden)bar.hidden=true;
+     }
      function buildReadingHeader(currentHour,sample,tooltips){
       const hours=state.availableHours;
       $('readingGrid').innerHTML=hours.map((h,i)=>{
@@ -4865,11 +4868,19 @@
       const lr=labels.getBoundingClientRect(),bounds=mainGrid.getBoundingClientRect();
       const measured=measureTimeline(mainGrid,bounds,false);
       const width=bounds.width;
-      bar.style.left=wr.left+'px';bar.style.width=wr.width+'px';
-      bar.style.setProperty('--reading-label',lr.width+'px');
-      grid.style.width=width+'px';
-      grid.style.gridTemplateColumns=measured?measured.edges.slice(1).map((end,i)=>(end-measured.edges[i])+'px').join(' '):'repeat('+state.availableHours.length+',minmax(0,1fr))';
-      bar.hidden=false;
+      // 실제 좌표는 매번 측정합니다. 스크롤 중 폭과 열 경계가 같으면
+      // 고정 머리글의 열 문자열을 만들거나 스타일을 다시 쓰지 않습니다.
+      const prev=lastReadingLayout,edges=measured?.edges,count=state.availableHours.length;
+      if(!prev||prev.left!==wr.left)bar.style.left=wr.left+'px';
+      if(!prev||prev.outer!==wr.width)bar.style.width=wr.width+'px';
+      if(!prev||prev.label!==lr.width)bar.style.setProperty('--reading-label',lr.width+'px');
+      if(!prev||prev.width!==width)grid.style.width=width+'px';
+      if(!prev||prev.count!==count||prev.edges?.length!==edges?.length||
+         (edges&&edges.some((x,i)=>x!==prev.edges[i]))){
+       grid.style.gridTemplateColumns=edges?edges.slice(1).map((end,i)=>(end-edges[i])+'px').join(' '):'repeat('+count+',minmax(0,1fr))';
+      }
+      lastReadingLayout={left:wr.left,outer:wr.width,label:lr.width,width,edges,count};
+      if(bar.hidden)bar.hidden=false;
       if(Math.abs(sc.scrollLeft-tl.scrollLeft)>.5)sc.scrollLeft=tl.scrollLeft;
      }
      $('readingScroll').addEventListener('scroll',()=>{const tl=$('timeline'),sc=$('readingScroll');if(tl&&!$('readingBar').hidden&&Math.abs(tl.scrollLeft-sc.scrollLeft)>1)tl.scrollLeft=sc.scrollLeft},{passive:true});

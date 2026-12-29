@@ -300,7 +300,7 @@ export const saveSession = ({ allowDuringInitialization = false } = {}) => {
 };
 
 
-const buildDataReferenceContext = (data, verifiedIds = null) => {
+const buildDataReferenceContext = (data, verifiedOwners = null) => {
     const folders = Array.isArray(data?.folders) ? data.folders : [];
     const trash = Array.isArray(data?.trash) ? data.trash : [];
     const rawFavorites = data?.favorites instanceof Set
@@ -308,8 +308,11 @@ const buildDataReferenceContext = (data, verifiedIds = null) => {
         : (Array.isArray(data?.favorites) ? data.favorites : []);
     const favorites = new Set(rawFavorites.map(String));
 
-    const noteIdsByFolder = new Map();
-    const activeNoteIds = verifiedIds ?? new Set();
+    // 검증된 저장본은 노트 ID가 유일합니다. 정제 도중 기록한 소속을 공유합니다.
+    // 복구·내보내기 등 검증 전의 원본은 기존 방식으로 폴더별 소속을 확인합니다.
+    const noteIdsByFolder = verifiedOwners ? null : new Map();
+    const folderIds = noteIdsByFolder ?? new Set();
+    const activeNoteIds = verifiedOwners ?? new Set();
     // 휴지통에는 삭제된 폴더와 노트가 함께 있으므로, 마지막 활성 "노트" 참조에는
     // 실제 노트 ID만 허용합니다. 폴더 ID까지 포함하면 activeNoteId가 폴더를 가리킬 수 있습니다.
     const trashNoteIds = new Set();
@@ -317,12 +320,16 @@ const buildDataReferenceContext = (data, verifiedIds = null) => {
     folders.forEach(folder => {
         if (!folder?.id) return;
         const folderId = String(folder.id);
+        if (verifiedOwners) {
+            folderIds.add(folderId);
+            return;
+        }
         const noteIds = new Set();
         (Array.isArray(folder.notes) ? folder.notes : []).forEach(note => {
             if (!note?.id) return;
             const noteId = String(note.id);
             noteIds.add(noteId);
-            if (!verifiedIds) activeNoteIds.add(noteId);
+            activeNoteIds.add(noteId);
         });
         noteIdsByFolder.set(folderId, noteIds);
     });
@@ -333,7 +340,7 @@ const buildDataReferenceContext = (data, verifiedIds = null) => {
         }
     });
 
-    return { noteIdsByFolder, activeNoteIds, trashNoteIds, favorites };
+    return { folderIds, noteIdsByFolder, activeNoteIds, trashNoteIds, favorites };
 };
 
 const isValidLastActiveReference = (folderId, noteId, context) => {
@@ -342,8 +349,10 @@ const isValidLastActiveReference = (folderId, noteId, context) => {
     const normalizedFolderId = String(folderId);
     const normalizedNoteId = String(noteId);
 
-    if (context.noteIdsByFolder.has(normalizedFolderId)) {
-        return context.noteIdsByFolder.get(normalizedFolderId).has(normalizedNoteId);
+    if (context.folderIds.has(normalizedFolderId)) {
+        return context.noteIdsByFolder
+            ? context.noteIdsByFolder.get(normalizedFolderId).has(normalizedNoteId)
+            : context.activeNoteIds.get(normalizedNoteId) === normalizedFolderId;
     }
 
     const { ALL, RECENT, FAVORITES, TRASH } = CONSTANTS.VIRTUAL_FOLDERS;
@@ -536,7 +545,8 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     };
     const markMinorChanged = () => markChanged(false);
     const assignNormalizedValue = (target, key, value) => {
-        if (!Object.is(target[key], value)) markMinorChanged();
+        if (Object.is(target[key], value)) return value;
+        markMinorChanged();
         target[key] = value;
         return value;
     };
@@ -594,8 +604,9 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     data.favorites = ensureArray(data.favorites);
     data.lastActiveNotePerFolder = ensureObject(data.lastActiveNotePerFolder);
 
-    const activeNoteIds = new Set();
-    const normalizeNote = (rawNote, isTrash = false) => {
+    const needsReferences = Object.keys(data.lastActiveNotePerFolder).length > 0;
+    const activeNoteIds = needsReferences ? new Map() : new Set();
+    const normalizeNote = (rawNote, isTrash = false, folderId = null) => {
         if (!rawNote || typeof rawNote !== 'object' || Array.isArray(rawNote)) {
             markChanged();
             return null;
@@ -604,11 +615,16 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         const note = rawNote;
         const originalId = note.id;
         normalizeId(note, CONSTANTS.ID_PREFIX.NOTE, CONSTANTS.ITEM_TYPE.NOTE);
-        if (!isTrash) activeNoteIds.add(note.id);
+        if (!isTrash) {
+            if (needsReferences) activeNoteIds.set(note.id, folderId);
+            else activeNoteIds.add(note.id);
+        }
         // 저장된 문자열 제목은 가져오기와 동일하게 공백·줄바꿈·빈 문자열까지 보존합니다.
         // 표시용 대체 제목은 렌더러에서만 적용합니다.
-        assignNormalizedValue(note, 'title', String(note.title ?? '제목 없는 노트'));
-        assignNormalizedValue(note, 'content', String(note.content ?? ''));
+        if (typeof note.title !== 'string') {
+            assignNormalizedValue(note, 'title', String(note.title ?? '제목 없는 노트'));
+        }
+        // 본문은 위의 구조 검사에서 문자열만 통과합니다. ID·시각 검사는 그대로 수행합니다.
         // 정제 시각이 마지막 편집 시각으로 둔갑해 유일한 미저장 초안을 폐기하지 않게 합니다.
         let createdAt = toValidTimestamp(note.createdAt);
         if (createdAt === null) {
@@ -617,7 +633,9 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         }
         assignNormalizedValue(note, 'createdAt', createdAt);
         assignNormalizedValue(note, 'updatedAt', normalizeTimestamp(note.updatedAt, note.createdAt));
-        assignNormalizedValue(note, 'isPinned', hasOwn(note, 'isPinned') ? parseNoteBooleanMetadata(note.isPinned) : false);
+        if (typeof note.isPinned !== 'boolean' || !hasOwn(note, 'isPinned')) {
+            assignNormalizedValue(note, 'isPinned', hasOwn(note, 'isPinned') ? parseNoteBooleanMetadata(note.isPinned) : false);
+        }
 
         if (isTrash) {
             assignNormalizedValue(note, 'type', CONSTANTS.ITEM_TYPE.NOTE);
@@ -646,9 +664,12 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
         assignNormalizedValue(folder, 'updatedAt', normalizeTimestamp(folder.updatedAt, folder.createdAt));
 
         const rawNotes = ensureArray(folder.notes);
-        folder.notes = rawNotes
-            .map(note => normalizeNote(note, isTrash))
-            .filter(Boolean);
+        const notes = [];
+        rawNotes.forEach(rawNote => {
+            const note = normalizeNote(rawNote, isTrash, folder.id);
+            if (note) notes.push(note);
+        });
+        folder.notes = notes;
 
         if (isTrash) {
             assignNormalizedValue(folder, 'type', CONSTANTS.ITEM_TYPE.FOLDER);
@@ -714,7 +735,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     });
 
     // 정제한 ID와 소속을 다시 순회하지 않도록, 이 저장본의 세션 검증에서만 공유합니다.
-    const referenceContext = Object.keys(data.lastActiveNotePerFolder).length
+    const referenceContext = needsReferences
         ? buildDataReferenceContext(data, activeNoteIds) : null;
     const typedIdMaps = { folderIdUpdateMap, noteIdUpdateMap, referenceContext };
     // 실제 폴더뿐 아니라 가상 폴더 세션도 정상 참조로 인정합니다.
@@ -1608,7 +1629,7 @@ export const loadData = async () => {
 
             // setState가 폴더를 반영하면서 전체 노트 수와 noteMap도 한 번에 구성합니다.
             setState(finalState);
-            const folderExists = referenceContext.noteIdsByFolder.has(state.activeFolderId)
+            const folderExists = referenceContext.folderIds.has(state.activeFolderId)
                 || RESERVED_ITEM_IDS.has(state.activeFolderId);
 
             const getStartupNoteForFolder = (folderId) => {

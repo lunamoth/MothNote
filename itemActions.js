@@ -104,12 +104,23 @@ const dateViewCache = new WeakMap();
 // 원본 노트나 본문을 잡아 두지 않고 동일 시간대의 숫자 시각→날짜 변환만 보존합니다.
 let creationDateKeyZone = null;
 const creationDateKeys = new Map();
-const getCreationDateKey = (createdAt) => {
-    if (typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return toYYYYMMDD(createdAt);
-    if (creationDateKeys.has(createdAt)) return creationDateKeys.get(createdAt);
-    const date = toYYYYMMDD(createdAt);
-    if (creationDateKeys.size < 4096) creationDateKeys.set(createdAt, date);
-    return date;
+const getCreationDateKey = (createdAt, cursor) => {
+    if (!createdAt || typeof createdAt !== 'number' || !Number.isFinite(createdAt)) return toYYYYMMDD(createdAt);
+    const known = creationDateKeys.get(createdAt);
+    if (known !== undefined) return known;
+    // 이번 색인 순회 안에서만 Date를 재사용합니다. 현지 날짜를 직접 비교해
+    // 시각이 달라도 같은 날이면 같은 키를 쓰며 일광절약시간 경계도 반영합니다.
+    const day = cursor.day;
+    day.setTime(createdAt);
+    const y = day.getFullYear(), m = day.getMonth(), d = day.getDate();
+    if (cursor.y !== y || cursor.m !== m || cursor.d !== d) {
+        cursor.y = y;
+        cursor.m = m;
+        cursor.d = d;
+        cursor.key = toYYYYMMDD(day);
+    }
+    if (creationDateKeys.size < 4096) creationDateKeys.set(createdAt, cursor.key);
+    return cursor.key;
 };
 const getDateViewIndex = () => {
     const generation = noteMapGeneration;
@@ -121,11 +132,14 @@ const getDateViewIndex = () => {
     const cached = dateViewCache.get(generation);
     if (cached?.zone === zone) return cached;
     const byDate = new Map();
+    const cursor = { day: new Date(0), y: null, m: null, d: null, key: null };
     for (const { note } of state.noteMap.values()) {
-        const date = getCreationDateKey(note.createdAt);
-        let notes = byDate.get(date);
-        if (!notes) byDate.set(date, notes = []);
-        notes.push(note);
+        const date = getCreationDateKey(note.createdAt, cursor);
+        // 노트가 한 개뿐인 날짜에는 빈 배열과 여분의 슬롯을 할당하지 않습니다.
+        const entry = byDate.get(date);
+        if (!entry) byDate.set(date, note);
+        else if (Array.isArray(entry)) entry.push(note);
+        else byDate.set(date, [entry, note]);
     }
     const result = { zone, byDate, empty: [] };
     dateViewCache.set(generation, result);
@@ -133,7 +147,14 @@ const getDateViewIndex = () => {
 };
 export const getNotesForDate = dateInput => {
     const { byDate, empty } = getDateViewIndex();
-    return byDate.get(toYYYYMMDD(dateInput)) ?? empty;
+    const key = toYYYYMMDD(dateInput);
+    const entry = byDate.get(key);
+    if (!entry) return empty;
+    if (Array.isArray(entry)) return entry;
+    // 날짜를 실제로 열 때 한 번만 배열로 만들어 이후 검색·정렬에도 같은 참조를 제공합니다.
+    const notes = [entry];
+    byDate.set(key, notes);
+    return notes;
 };
 
 export const updateNoteCreationDates = () => {
@@ -753,25 +774,15 @@ const normalizeTimestampForStorage = (value, fallback) => {
     return Number.isFinite(timestamp) && timestamp > 0 ? timestamp : fallback;
 };
 
-const createSessionMapCleaner = (data) => {
-    const folders = Array.isArray(data.folders) ? data.folders : [];
-    const trash = Array.isArray(data.trash) ? data.trash : [];
-    const noteIdsByFolder = new Map();
-    const activeNoteIds = new Set();
-
-    folders.forEach(folder => {
-        if (!folder?.id) return;
-        const noteIds = new Set();
-        (Array.isArray(folder.notes) ? folder.notes : []).forEach(note => {
-            if (!note?.id) return;
-            const noteId = String(note.id);
-            noteIds.add(noteId);
-            activeNoteIds.add(noteId);
-        });
-        noteIdsByFolder.set(String(folder.id), noteIds);
-    });
-
-    const favorites = new Set(data.favorites.map(String).filter(id => activeNoteIds.has(id)));
+// 저장 직전의 정리 순회에서 만든 역색인을 사용합니다. 활성 노트 ID는
+// 읽을 때 중복 검사를 마쳤고, 새 항목은 전체 ID와 충돌하지 않게 발급됩니다.
+const createSessionMapCleaner = (data, folderIds, owners) => {
+    const trash = data.trash;
+    const favorites = new Set();
+    for (const id of data.favorites) {
+        const key = String(id);
+        if (owners.has(key)) favorites.add(key);
+    }
     data.favorites = Array.from(favorites);
 
     const trashNoteIds = new Set();
@@ -792,14 +803,14 @@ const createSessionMapCleaner = (data) => {
         const normalizedFolderId = String(folderId);
         const normalizedNoteId = String(noteId);
 
-        if (noteIdsByFolder.has(normalizedFolderId)) {
-            return noteIdsByFolder.get(normalizedFolderId).has(normalizedNoteId);
+        if (folderIds.has(normalizedFolderId)) {
+            return owners.get(normalizedNoteId) === normalizedFolderId;
         }
         if (normalizedFolderId === ALL.id || normalizedFolderId === RECENT.id) {
-            return activeNoteIds.has(normalizedNoteId);
+            return owners.has(normalizedNoteId);
         }
         if (normalizedFolderId === FAVORITES.id) {
-            return activeNoteIds.has(normalizedNoteId) && favorites.has(normalizedNoteId);
+            return owners.has(normalizedNoteId) && favorites.has(normalizedNoteId);
         }
         if (normalizedFolderId === TRASH.id) {
             return trashNoteIds.has(normalizedNoteId);
@@ -826,18 +837,23 @@ const canonicalizeDataBeforeSave = (data) => {
         ? data.lastActiveNotePerFolder
         : {};
 
+    const folderIds = new Set();
+    const owners = new Map();
     data.folders.forEach(folder => {
         if (!folder || typeof folder !== 'object') return;
-        delete folder.type;
-        delete folder.deletedAt;
-        delete folder.originalIndex;
+        const folderId = folder.id ? String(folder.id) : null;
+        if (folderId) folderIds.add(folderId);
+        if ('type' in folder) delete folder.type;
+        if ('deletedAt' in folder) delete folder.deletedAt;
+        if ('originalIndex' in folder) delete folder.originalIndex;
         folder.notes = Array.isArray(folder.notes) ? folder.notes : [];
         folder.notes.forEach(note => {
             if (!note || typeof note !== 'object') return;
-            delete note.type;
-            delete note.deletedAt;
-            delete note.originalFolderId;
-            delete note.wasFavorite;
+            if (folderId && note.id) owners.set(String(note.id), folderId);
+            if ('type' in note) delete note.type;
+            if ('deletedAt' in note) delete note.deletedAt;
+            if ('originalFolderId' in note) delete note.originalFolderId;
+            if ('wasFavorite' in note) delete note.wasFavorite;
         });
     });
 
@@ -863,7 +879,7 @@ const canonicalizeDataBeforeSave = (data) => {
         }
     });
 
-    const cleanSessionMap = createSessionMapCleaner(data);
+    const cleanSessionMap = createSessionMapCleaner(data, folderIds, owners);
     data.lastActiveNotePerFolder = cleanSessionMap(data.lastActiveNotePerFolder);
     return cleanSessionMap;
 };
@@ -1735,6 +1751,12 @@ export const preserveUnchangedEditorContent = (storedContent, editorContent) => 
     if (current.length > storedContent.length) return current;
     if (lastNormalizedEditorContent) {
         return lastNormalizedEditorContent.normalized === current ? storedContent : current;
+    }
+    // 줄바꿈 정규화는 마지막 CR을 LF로 바꾸는 경우 외에는 끝 문자를 보존합니다.
+    // 긴 본문 끝에 입력한 문자가 이미 다르면 전체 LF 사본을 만들 필요가 없습니다.
+    if (storedContent.length > MAX_CACHED_EDITOR_CONTENT) {
+        const last = storedContent.charCodeAt(storedContent.length - 1);
+        if (current.charCodeAt(current.length - 1) !== (last === 13 ? 10 : last)) return current;
     }
     const normalized = storedContent.includes('\r')
         ? storedContent.replace(/\r\n?/g, '\n') : storedContent;
