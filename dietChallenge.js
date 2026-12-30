@@ -2389,8 +2389,43 @@
         };
     }
 
+    function getWeeklyAverageLoss(records) {
+        if (records.length < 2) return '-';
+        // 현지 월요일 기준과 주별 덧셈 순서는 유지하고, 주마다 체중 배열 대신 합계와 건수만 보관합니다.
+        const weeks = new Map();
+        for (const record of records) {
+            const monday = DateUtil.parse(record.date);
+            const day = monday.getDay();
+            monday.setDate(monday.getDate() - day + (day === 0 ? -6 : 1));
+            const key = monday.setHours(0, 0, 0, 0);
+            const week = weeks.get(key);
+            if (week) {
+                week.sum += record.weight;
+                week.count++;
+            } else {
+                weeks.set(key, { sum: record.weight, count: 1 });
+            }
+        }
+
+        let totalLoss = 0, elapsedWeeks = 0, previousDate, previousAverage;
+        for (const key of [...weeks.keys()].sort((a, b) => a - b)) {
+            const week = weeks.get(key);
+            const average = week.sum / week.count;
+            const date = new Date(key);
+            if (previousDate) {
+                totalLoss += previousAverage - average;
+                // 기록이 없는 주도 실제 경과 기간에 포함합니다.
+                elapsedWeeks += DateUtil.daysBetween(previousDate, date) / 7;
+            }
+            previousDate = date;
+            previousAverage = average;
+        }
+        return elapsedWeeks > 0 ? (totalLoss / elapsedWeeks).toFixed(2) : '-';
+    }
+
     function getWeekendWeightChanges(records) {
-        const weightsByDate = new Map(records.map(({ date, weight }) => [date, weight]));
+        const weightsByDate = new Map();
+        for (const { date, weight } of records) weightsByDate.set(date, weight);
         const fridayToMonday = [];
         let saturdayDefended = false;
         for (const { date, weight } of records) {
@@ -2539,31 +2574,7 @@
             monthlyComp = `${diff > 0 ? '▲' : diff < 0 ? '▼' : '➖'} ${Math.abs(diff).toFixed(1)}kg`;
         }
         
-        let weeklyAvgLoss = '-';
-        if(records.length >= 2) {
-             const weeks = {};
-             records.forEach(r => {
-                const d = DateUtil.parse(r.date);
-                const day = d.getDay();
-                const monday = new Date(d.setDate(d.getDate() - day + (day == 0 ? -6 : 1)));
-                monday.setHours(0,0,0,0);
-                const key = monday.getTime();
-                if(!weeks[key]) weeks[key] = [];
-                weeks[key].push(r.weight);
-             });
-             const weekKeys = Object.keys(weeks).sort((a, b) => Number(a) - Number(b));
-             if(weekKeys.length >= 2) {
-                 let totalL = 0, count = 0;
-                 for(let i=1; i<weekKeys.length; i++) {
-                     const prevAvg = weeks[weekKeys[i-1]].reduce((a,b)=>a+b,0)/weeks[weekKeys[i-1]].length;
-                     const currAvg = weeks[weekKeys[i]].reduce((a,b)=>a+b,0)/weeks[weekKeys[i]].length;
-                     totalL += (prevAvg - currAvg);
-                     // 기록이 비어 있는 주도 실제 경과 기간에 포함합니다.
-                     count += DateUtil.daysBetween(new Date(Number(weekKeys[i-1])), new Date(Number(weekKeys[i]))) / 7;
-                 }
-                 if(count > 0) weeklyAvgLoss = (totalL / count).toFixed(2);
-             }
-        }
+        const weeklyAvgLoss = getWeeklyAverageLoss(records);
 
         return {
             current, min, max, maxStreak, maxNonGainStreak, lastRec, diffs,

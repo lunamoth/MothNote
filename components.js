@@ -68,6 +68,12 @@ export const closeDietChallengeBtn = getEl('close-diet-challenge-btn');
 // --- UI 유틸리티 ---
 // 실제 현지 시·분으로 조회해 시간대 변경도 반영합니다. 날짜나 노트 데이터는 보관하지 않습니다.
 const minuteLabels = new Map();
+let minuteFormatter;
+export const formatLocalMinute = minute => {
+    // 매번 읽은 현지 시·분만 포맷합니다. 기기 시간대가 바뀌어도 이전 오프셋이 남지 않습니다.
+    minuteFormatter ??= new Intl.DateTimeFormat('ko-KR', { hour: 'numeric', minute: 'numeric', hour12: true, timeZone: 'UTC' });
+    return minuteFormatter.format(minute * 60000);
+};
 export const formatDate = d => {
     if (!d) return '';
     const date = new Date(d);
@@ -77,8 +83,12 @@ export const formatDate = d => {
     const minute = date.getHours() * 60 + date.getMinutes();
     let timePart = minuteLabels.get(minute);
     if (timePart === undefined) {
-        timePart = date.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: 'numeric', hour12: true });
-        if (Number.isFinite(minute)) minuteLabels.set(minute, timePart);
+        if (Number.isFinite(minute)) {
+            timePart = formatLocalMinute(minute);
+            minuteLabels.set(minute, timePart);
+        } else {
+            timePart = date.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: 'numeric', hour12: true });
+        }
     }
     return `${year}. ${month}. ${day}. ${timePart}`;
 };

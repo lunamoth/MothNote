@@ -213,16 +213,19 @@ const _updateFolderListItemElement = (li, item, isBeingRenamed) => {
 // 한글·숫자와 일부 기호는 소문자 변환으로 새로 생기거나 바뀌지 않습니다.
 // 일치 앞에 소문자로 펼쳐지는 İ가 있으면 기존 변환 문자열의 위치를 그대로 사용합니다.
 const canSearchLiterally = term => /^[가-힣ㄱ-ㅎㅏ-ㅣぁ-ゖァ-ヺー一-鿿0-9 ._/-]+$/.test(term);
-const indexInSearchContent = (content, normalized, literal, basicPattern) => {
+const indexInSearchContent = (content, search, from = 0) => {
+    const { normalized, literal, basicPattern } = search;
     if (literal) {
-        const index = content.indexOf(normalized);
-        if (index <= 0) return index;
+        const index = content.indexOf(normalized, from);
+        if (index <= from) return index;
         if (index < 64 || index < content.length / 4) {
             if (content.lastIndexOf('\u0130', index - 1) < 0) return index;
         } else {
-            const expanded = content.indexOf('\u0130');
+            const expanded = content.indexOf('\u0130', from);
             if (expanded < 0 || expanded > index) return index;
         }
+        // 변환 후의 위치는 다음 검색에서 원문 시작점으로 쓸 수 없습니다.
+        search.canResume = false;
     } else if (basicPattern && content.length >= 512) {
         const index = content.search(basicPattern);
         // 일치한 지점 뒤의 İ·K는 최초 위치에 영향을 주지 않습니다.
@@ -240,10 +243,13 @@ let searchCache = null;
 export const filterNotesBySearch = (source, term) => {
     if (!term) { searchCache = null; return source; }
     const generation = state._virtualFolderCache;
-    if (searchCache?.source === source && searchCache.term === term && searchCache.generation === generation) {
-        return searchCache.result;
-    }
+    const previous = searchCache?.source === source && searchCache.generation === generation ? searchCache : null;
+    if (previous?.term === term) return previous.result;
     const normalized = term.toLowerCase();
+    if (previous?.normalized === normalized) {
+        previous.term = term;
+        return previous.result;
+    }
     const literal = canSearchLiterally(normalized);
     // 정규식 메타 문자를 포함하지 않는 짧은 영문·한글 혼합 검색어만 허용합니다.
     // /u를 쓰면 ſ처럼 toLowerCase()와 다르게 일치하는 글자가 생깁니다.
@@ -252,24 +258,31 @@ export const filterNotesBySearch = (source, term) => {
     const positions = new WeakMap();
     // 같은 원본에서 검색어가 길어지면 이전 결과의 부분집합만 확인합니다.
     // 소문자 변환 후의 포함 관계로 검사해 Unicode 및 대소문자도 기존과 동일하게 처리합니다.
-    const candidates = searchCache?.source === source && searchCache.generation === generation
-        && normalized.includes(searchCache.normalized) ? searchCache.result : source;
+    const candidates = previous && normalized.includes(previous.normalized) ? previous.result : source;
+    // 한글 등 대소문자 변환이 없는 검색어 뒤에만 덧붙인 경우, 긴 본문의
+    // 이전 첫 일치보다 앞에서 새 일치가 시작될 수 없습니다. 이전 캐시는 연결하지 않습니다.
+    const resume = literal && previous?.canResume && normalized.startsWith(previous.normalized);
+    const next = { source, term, generation, normalized, literal, basicPattern, positions, canResume: literal };
     const result = candidates.filter(note => {
         const title = note.title ?? note.name ?? '';
         if ((literal ? title : title.toLowerCase()).includes(normalized)) return true;
-        const index = indexInSearchContent(note.content ?? '', normalized, literal, basicPattern);
+        const start = resume ? previous.positions.get(note) ?? 0 : 0;
+        if (start < 0) return false;
+        const index = indexInSearchContent(note.content ?? '', next, start);
         if (index < 0) return false;
         positions.set(note, index);
         return true;
     });
-    searchCache = { source, term, generation, normalized, literal, basicPattern, positions, result };
+    next.result = result;
+    searchCache = next;
     return result;
 };
 const getSnippetSearchIndex = (item, content, term) => {
     if (!term || !content) return -1;
     if (searchCache?.term === term && searchCache.generation === state._virtualFolderCache) {
-        if (searchCache.positions.has(item)) return searchCache.positions.get(item);
-        const index = indexInSearchContent(content, searchCache.normalized, searchCache.literal, searchCache.basicPattern);
+        const known = searchCache.positions.get(item);
+        if (known !== undefined) return known;
+        const index = indexInSearchContent(content, searchCache);
         // 제목으로만 검색된 노트와 임시로 유지된 편집 노트도 기존과 같은 위치를 사용합니다.
         searchCache.positions.set(item, index);
         return index;
@@ -744,8 +757,9 @@ export const renderNotes = () => {
         return;
     }
 
-    notesPanelTitle.textContent = viewData.name;
-    notesPanelTitle.title = viewData.name.replace(/^[^\w\s]+/, '').trim();
+    if (notesPanelTitle.textContent !== viewData.name) notesPanelTitle.textContent = viewData.name;
+    const panelTitle = viewData.name.replace(/^[^\w\s]+/, '').trim();
+    if (notesPanelTitle.title !== panelTitle) notesPanelTitle.title = panelTitle;
 
     const sourceNotes = viewData.notes;
     const orderOnly = viewData.isSortable && sortedNotesCache.sourceNotes === sourceNotes
@@ -769,7 +783,7 @@ export const renderNotes = () => {
         sortedNotesCache = { sourceNotes, searchTerm: state.searchTerm, sortOrder: state.noteSortOrder, result: sortedNotes };
     }
         
-    if (viewData.isSortable) noteSortSelect.value = state.noteSortOrder;
+    if (viewData.isSortable && noteSortSelect.value !== state.noteSortOrder) noteSortSelect.value = state.noteSortOrder;
 
     // 현재 목록은 활성 노트 또는 휴지통의 최상위 항목으로 구성됩니다.
     // 휴지통 폴더마다 findNote()를 호출하면 매번 휴지통 전체를 다시 검색하므로,
@@ -837,9 +851,13 @@ export const renderNotes = () => {
 };
 
 let saveStatusTimer;
+let lastSaveStatus;
 export const updateSaveStatus = (status) => {
-    clearTimeout(saveStatusTimer);
     if (!saveStatusIndicator) return;
+    // 저장 상태 문구는 여기서만 바뀝니다. 편집기가 표시를 숨긴 경우에는 다시 표시합니다.
+    if (status === 'dirty' && lastSaveStatus === 'dirty' && saveStatusIndicator.classList.contains('visible')) return;
+    clearTimeout(saveStatusTimer);
+    lastSaveStatus = status;
     saveStatusIndicator.classList.add('visible');
     if (status === 'dirty') { saveStatusIndicator.textContent = '✏️ 변경됨'; saveStatusIndicator.classList.remove('saving'); } 
     else if (status === 'saving') { saveStatusIndicator.textContent = '💾 저장 중...'; saveStatusIndicator.classList.add('saving'); } 

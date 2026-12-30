@@ -10,7 +10,7 @@ import { loadData, handleExport, handleImport, setupImportHandler, saveSession, 
 import {
     folderList, noteList, addFolderBtn, addNoteBtn, emptyTrashBtn, searchInput, clearSearchBtn, noteSortSelect,
     noteTitleInput, noteContentTextarea, noteContentView, shortcutGuideBtn, settingsBtn,
-    showToast, showShortcutModal, firstSortedNoteId, showDatePickerPopover, showConfirm as showConfirmModal,
+    formatLocalMinute, showToast, showShortcutModal, firstSortedNoteId, showDatePickerPopover, showConfirm as showConfirmModal,
     settingsModal, settingsModalCloseBtn, settingsTabs,
     settingsCol1Width, settingsCol2Width,
     settingsEditorFontFamily, settingsEditorFontSize,
@@ -518,7 +518,8 @@ const handleWeatherCitySearch = async () => {
         const data = await response.json();
 
         // 느린 이전 요청이 늦게 도착해 최신 검색어 결과를 덮어쓰는 경합을 차단합니다.
-        if (requestId !== weatherCitySearchRequestId || settingsWeatherCitySearch.value.trim() !== query) {
+        if (requestId !== weatherCitySearchRequestId || !settingsModal?.open
+            || settingsWeatherCitySearch.value.trim() !== query) {
             return;
         }
         
@@ -566,6 +567,14 @@ const setupSettingsModal = () => {
 
     if (settingsModal) {
         settingsModal.addEventListener('close', () => {
+            // close는 비동기 이벤트입니다. 그 사이 다시 연 설정의 검색은 유지합니다.
+            if (!settingsModal.open) {
+                ++weatherCitySearchRequestId;
+                weatherCitySearchAbortController?.abort();
+                weatherCitySearchAbortController = null;
+                settingsWeatherCityResults?.replaceChildren();
+                if (settingsWeatherCityResults) settingsWeatherCityResults.style.display = 'none';
+            }
             if (!isSavingSettings) { applySettings(appSettings); }
             isSavingSettings = false;
         });
@@ -742,6 +751,7 @@ class Dashboard {
         // 숨겨진 탭뿐 아니라 젠 모드에서 가려진 패널도 반복 타이머를 중지합니다.
         // 복귀하면 즉시 날씨를 확인하고 기존 주기를 재개합니다.
         const syncVisibility = () => {
+            if (document.hidden) this._cancelWeatherPreparation();
             if (document.hidden || !this.internalState.clockPanelVisible) {
                 stopWeatherRefreshTimer();
                 this._stopClocks();
@@ -767,6 +777,7 @@ class Dashboard {
         this.renderCalendar();
         // unload는 생략될 수 있습니다. pagehide에서는 정리하고 BFCache 복귀 시 재개합니다.
         window.addEventListener('pagehide', () => {
+            this._cancelWeatherPreparation();
             stopWeatherRefreshTimer();
             this.internalState.weatherFetchController?.abort();
             // 복귀 직후 취소된 요청을 재사용하지 않도록 요청 소유권을 해제합니다.
@@ -815,13 +826,75 @@ class Dashboard {
         if (zenModeBtn) zenModeBtn.style.removeProperty('display');
     }
 
+    // 마우스가 위젯에 들어온 동안만 기존 프레임에서 로컬 문서를 준비합니다.
+    // 미리 읽기를 취소해도 뒤로 가기 목록에 날씨 문서가 쌓이지 않도록 합니다.
+    _setWeatherFrame(frame, url) {
+        if (frame.getAttribute('src') === 'about:blank' && frame.contentWindow) {
+            try {
+                const href = new URL(url, document.baseURI).href;
+                frame.contentWindow.location.replace(href);
+                if (url === 'about:blank') delete frame.dataset.weatherUrl;
+                else frame.dataset.weatherUrl = href;
+                return;
+            } catch { /* 접근할 수 없는 프레임은 원래의 src 지정 방식을 사용합니다. */ }
+        }
+        delete frame.dataset.weatherUrl;
+        frame.src = url;
+    }
+
+    _prepareWeatherView(hover = false) {
+        const { weatherIframe: frame, weatherViewContainer: view } = this.dom;
+        if (document.hidden || !frame || !view || view.style.display === 'grid') return;
+        const { lat, lon } = appSettings.weather;
+        if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 90 || Math.abs(lon) > 180) return;
+        const url = this._getWeatherViewUrl();
+        let pending = this.weatherPreparation;
+        if (pending && pending.url !== url) {
+            this._cancelWeatherPreparation(pending);
+            pending = null;
+        }
+        if (pending) {
+            if (hover || !pending.hover) return;
+            clearTimeout(pending.timer);
+            pending = { url, hover: false, timer: null };
+            this.weatherPreparation = pending;
+            frame.dataset.weatherPending = '1';
+            // 아직 파싱 중이면 자식 문서가 표식을 읽습니다.
+            try { frame.contentDocument?.dispatchEvent(new Event('mothnote-weather-press')); } catch {}
+        } else {
+            if (frame.getAttribute('src') !== 'about:blank' || frame.dataset.weatherUrl) return;
+            pending = { url, hover, timer: null };
+            this.weatherPreparation = pending;
+            frame.dataset.weatherPending = hover ? 'hover' : '1';
+            this._setWeatherFrame(frame, url);
+        }
+        // 타이머는 열기를 지연하지 않고, 클릭하지 않은 문서만 폐기합니다.
+        pending.timer = setTimeout(() => this._cancelWeatherPreparation(pending), 2500);
+    }
+
+    _cancelWeatherPreparation(pending = this.weatherPreparation) {
+        if (!pending || pending !== this.weatherPreparation) return;
+        clearTimeout(pending.timer);
+        this.weatherPreparation = null;
+        const frame = this.dom.weatherIframe;
+        if (frame?.dataset.weatherPending) {
+            this._setWeatherFrame(frame, 'about:blank');
+            delete frame.dataset.weatherPending;
+        }
+    }
+
     async _openWeatherView() {
-        if (!(await prepareForDashboardNavigation('날씨 화면 열기'))) return;
+        const pending = this.weatherPreparation;
+        if (!(await prepareForDashboardNavigation('날씨 화면 열기'))) {
+            this._cancelWeatherPreparation(pending);
+            return;
+        }
 
         const { lat, lon } = appSettings.weather;
         
         console.log("Opening weather view with settings:", appSettings.weather);
         if (typeof lat !== 'number' || typeof lon !== 'number' || isNaN(lat) || isNaN(lon)) {
+            this._cancelWeatherPreparation();
             console.error("Invalid lat/lon values:", lat, lon);
             showToast("날씨 위치 정보가 올바르지 않습니다. 설정에서 위치를 확인해주세요.", CONSTANTS.TOAST_TYPE.ERROR);
             return;
@@ -831,11 +904,30 @@ class Dashboard {
         this._closeHabitTracker({ restorePanels: false });
         this._closeDietChallenge({ restorePanels: false });
         
-        if (!this.dom.weatherIframe || !this.dom.weatherViewContainer) return;
-        this.dom.weatherIframe.src = this._getWeatherViewUrl();
-        
+        const { weatherIframe: frame, weatherViewContainer: view } = this.dom;
+        if (!frame || !view) return;
+        const url = this._getWeatherViewUrl();
+        const prepared = this.weatherPreparation;
+        const reuse = prepared && prepared.url === url && (frame.dataset.weatherUrl
+            ? frame.dataset.weatherUrl === new URL(url, document.baseURI).href
+            : frame.getAttribute('src') === url);
+        if (prepared && !reuse) this._cancelWeatherPreparation(prepared);
+
         this._hideMainPanels();
-        this.dom.weatherViewContainer.style.display = 'grid';
+        view.style.display = 'grid';
+        if (reuse) {
+            clearTimeout(prepared.timer);
+            this.weatherPreparation = null;
+            delete frame.dataset.weatherPending;
+            // 이미 준비됐다면 즉시 시작합니다. 파싱 중이면 weather.js가 표식을 직접 확인합니다.
+            try {
+                if (frame.contentDocument) {
+                    frame.contentDocument.dispatchEvent(new Event('mothnote-weather-open'));
+                    return;
+                }
+            } catch { /* 접근할 수 없으면 표준 로드 경로로 복귀합니다. */ }
+        }
+        this._setWeatherFrame(frame, url);
     }
 
     _getWeatherViewUrl() {
@@ -845,16 +937,19 @@ class Dashboard {
     }
 
     _refreshWeatherLocationViews() {
+        this._cancelWeatherPreparation();
         void this.fetchWeather({ forceRefresh: true });
 
         if (this.dom.weatherViewContainer?.style.display === 'grid' && this.dom.weatherIframe) {
-            this.dom.weatherIframe.src = this._getWeatherViewUrl();
+            this._setWeatherFrame(this.dom.weatherIframe, this._getWeatherViewUrl());
         }
     }
 
     _closeWeatherView({ restorePanels = true } = {}) {
+        this._cancelWeatherPreparation();
         if (this.dom.weatherViewContainer) this.dom.weatherViewContainer.style.display = 'none';
-        if (this.dom.weatherIframe && this.dom.weatherIframe.getAttribute('src') !== 'about:blank') this.dom.weatherIframe.src = 'about:blank';
+        const frame = this.dom.weatherIframe;
+        if (frame && (frame.dataset.weatherUrl || frame.getAttribute('src') !== 'about:blank')) this._setWeatherFrame(frame, 'about:blank');
         if (restorePanels) this._restoreMainPanels();
     }
 
@@ -913,6 +1008,16 @@ class Dashboard {
             if (!this.dom.weatherContainer.title) {
                 this.dom.weatherContainer.title = '날씨 정보 불러오는 중...';
             }
+            this.dom.weatherContainer.addEventListener('pointerenter', event => {
+                if (event.pointerType === 'mouse' && event.isPrimary && event.buttons === 0) this._prepareWeatherView(true);
+            });
+            this.dom.weatherContainer.addEventListener('pointerleave', () => {
+                if (this.weatherPreparation?.hover) this._cancelWeatherPreparation();
+            });
+            this.dom.weatherContainer.addEventListener('pointerdown', event => {
+                if (event.button === 0 && event.isPrimary) this._prepareWeatherView();
+            });
+            this.dom.weatherContainer.addEventListener('pointercancel', () => this._cancelWeatherPreparation());
             this.dom.weatherContainer.addEventListener('click', () => { void this._openWeatherView(); });
         }
         if (this.dom.closeWeatherViewBtn) {
@@ -992,7 +1097,7 @@ class Dashboard {
         const now = new Date();
         const minute = now.getHours() * 60 + now.getMinutes();
         if (this.dom.digitalClock && minute !== this.internalState.displayedMinute) {
-            this.dom.digitalClock.textContent = now.toLocaleTimeString('ko-KR', { hour: 'numeric', minute: 'numeric', hour12: true });
+            this.dom.digitalClock.textContent = formatLocalMinute(minute);
             this.internalState.displayedMinute = minute;
         }
         const today = toYYYYMMDD(now);
@@ -2131,15 +2236,12 @@ const setupFeatureToggles = () => {
             // 자동으로 시계를 다시 그리므로, 레이스 컨디션이 발생하지 않습니다.
             if (dashboard) {
                 const message = { type: 'setTheme', theme: theme };
-                // [기능 추가] 모든 iframe에 테마 변경 메시지 전송
-                if (dashboard.dom.weatherIframe?.contentWindow) {
-                    dashboard.dom.weatherIframe.contentWindow.postMessage(message, window.location.origin);
-                }
-                if (dashboard.dom.habitTrackerIframe?.contentWindow) {
-                    dashboard.dom.habitTrackerIframe.contentWindow.postMessage(message, window.location.origin);
-                }
-                if (dashboard.dom.dietChallengeIframe?.contentWindow) {
-                    dashboard.dom.dietChallengeIframe.contentWindow.postMessage(message, window.location.origin);
+                // 닫힌 프레임은 다음에 열 때 URL에서 현재 테마를 읽습니다.
+                const { weatherIframe, habitTrackerIframe, dietChallengeIframe } = dashboard.dom;
+                for (const frame of [weatherIframe, habitTrackerIframe, dietChallengeIframe]) {
+                    if (frame && (frame.dataset.weatherUrl || frame.getAttribute('src') !== 'about:blank')) {
+                        frame.contentWindow?.postMessage(message, window.location.origin);
+                    }
                 }
             }
         });

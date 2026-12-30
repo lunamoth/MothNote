@@ -4,9 +4,10 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>상세 날씨</title>
-    <!-- [수정] 로컬 라이브러리 파일을 로드합니다. -->
-    <script src="./chart.umd.min.js"></script>
-    <script src="./chartjs-adapter-date-fns.bundle.min.js"></script>
+    <!-- 두 차트 모두 문자열 범주 축입니다. 문서 파싱과 병행하여 읽고 순서대로 실행합니다. -->
+    <script defer src="./chart.umd.min.js"></script>
+    <script defer src="sanitizer-runtime.js"></script>
+    <script defer src="weather.js"></script>
 
     <style>
         :root {
@@ -63,15 +64,10 @@
             align-items: center;
             min-height: 100vh;
             box-sizing: border-box;
-            opacity: 0;
-            animation: fadeInPage 0.8s 0.2s ease-out forwards;
-            transition: background-color 0.3s ease, color 0.3s ease;
-			font-size: 17px; 
+            font-size: 17px;
         }
-
-        @keyframes fadeInPage {
-            to { opacity: 1; }
-        }
+        /* 첫 표시에는 테마 전환 효과가 걸리지 않게 합니다. */
+        body.theme-applied { transition: background-color 0.3s ease, color 0.3s ease; }
 
         .theme-toggle-button {
             /* 이 버튼은 부모 창(MothNote)에서 제어하므로 숨깁니다. */
@@ -742,20 +738,7 @@
             box-shadow: 0 6px 15px var(--shadow-color);
             display: flex; flex-direction: column; gap: calc(var(--spacing-unit) * 2); /* 16px */
             cursor: pointer;
-            opacity: 0;
-            transform: translateY(25px);
-            animation: cardFadeInUp 0.6s ease-out forwards;
             transition: transform 0.2s ease-out, box-shadow 0.2s ease-out, background-color 0.3s ease, border-color 0.3s ease;
-            will-change: transform, box-shadow; /* 최적화 힌트 */
-        }
-        .weather-card:nth-child(1) { animation-delay: 0.15s; }
-        .weather-card:nth-child(2) { animation-delay: 0.25s; }
-        .weather-card:nth-child(3) { animation-delay: 0.35s; }
-        /* ... 이하 animation-delay 생략 ... */
-
-
-        @keyframes cardFadeInUp {
-            to { opacity: 1; transform: translateY(0); }
         }
 
         .weather-card:hover {
@@ -900,7 +883,8 @@
         #loadingSkeleton { width: 100%; max-width: 1500px; }
         .skeleton-current-weather-section, .skeleton-briefing-section, .skeleton-briefing-remainder-section, .skeleton-aqi-section, .skeleton-next-24h-section, .skeleton-two-week-trend-section { background-color: var(--card-bg-color); border: 1px solid var(--border-color); border-radius: calc(var(--spacing-unit) * 2); /* 16px */ padding: calc(var(--spacing-unit) * 3.5); /* 28px */ box-shadow: 0 6px 20px var(--shadow-color); transition: background-color 0.3s ease, border-color 0.3s ease; }
 
-        .skeleton-current-weather-section .skeleton-aqi-section {
+        .skeleton-current-weather-section .skeleton-aqi-section,
+        .current-weather-section .skeleton-aqi-section {
             margin-top: calc(var(--spacing-unit) * 3);
             padding: calc(var(--spacing-unit) * 3) 0 0;
             border: 0;
@@ -920,6 +904,8 @@
             column-gap: calc(var(--spacing-unit) * 2.5) !important;
         }
 
+        #dashboardWeatherPreview[hidden],
+        #dashboardWeatherPreview:not([hidden]) + .skeleton-current-weather-main { display: none; }
         .skeleton-current-weather-main { display: flex; align-items: center; gap: calc(var(--spacing-unit) * 3.5); /* 28px */ margin-bottom: calc(var(--spacing-unit) * 3); /* 24px */ }
         .skeleton-current-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: calc(var(--spacing-unit) * 2); /* 16px */ }
         .skeleton-forecast-container { display: grid; grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); gap: calc(var(--spacing-unit) * 3.5); /* 28px */ }
@@ -2538,6 +2524,12 @@
             #weatherRefreshAll { grid-column:2; font-size:.86em; padding:7px 9px; }
         }
         @media (prefers-reduced-motion:reduce) { #weatherRefreshAll[aria-busy="true"] .weather-refresh-symbol { animation:none; } }
+        /* 응답을 받은 구역은 바로 공개하고 대기질이 필요한 값만 남깁니다. */
+        #forecastSkeleton[data-waiting-air] > :not(.skeleton-briefing-remainder-section),
+        #forecastSections[data-waiting-air] > #outfitWeatherSection { display: none !important; }
+        #forecastSections[data-waiting-air] .detail-item.air-quality { visibility: hidden; }
+        /* 테마, 탭, 카드, 모달은 즉시 전환합니다. 날씨를 표현하는 반복 효과는 유지합니다. */
+        *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
     </style>
 </head>
 <body>
@@ -2563,6 +2555,10 @@
         <div class="top-info-grid">
             <section class="skeleton-current-weather-section">
                 <div class="skeleton skeleton-text" style="width: 30%; height: 1.4em; margin-bottom: calc(var(--spacing-unit) * 2.5);"></div>
+                <div class="current-weather-main" id="dashboardWeatherPreview" hidden>
+                    <span class="icon"></span>
+                    <div class="temp-desc"><span class="temp"></span><span class="desc"></span></div>
+                </div>
                 <div class="skeleton-current-weather-main">
                     <div class="skeleton skeleton-icon" style="width: 5.5em; height: 5.5em;"></div>
                     <div>
@@ -2600,32 +2596,6 @@
                 </section>
             </div>
         </div>
-        <section class="skeleton-briefing-remainder-section">
-            <div class="skeleton skeleton-text" style="width: 34%; height: 1.4em; margin-bottom: calc(var(--spacing-unit) * 2.5);"></div>
-            <div class="briefing-list">
-                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
-                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
-                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
-                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
-                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
-                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
-            </div>
-        </section>
-        <section class="skeleton-next-24h-section" style="margin-bottom: calc(var(--spacing-unit) * 4);">
-            <div class="skeleton skeleton-text" style="width: 35%; height: 1.5em; margin-bottom: calc(var(--spacing-unit) * 2.5);"></div>
-            <div class="next-24h-scroll">
-                <div class="skeleton skeleton-text" style="height: 10em;"></div>
-                <div class="skeleton skeleton-text" style="height: 10em;"></div>
-                <div class="skeleton skeleton-text" style="height: 10em;"></div>
-                <div class="skeleton skeleton-text" style="height: 10em;"></div>
-            </div>
-        </section>
-        <div class="weekly-temp-chart-container skeleton" style="height: 380px; margin-bottom: calc(var(--spacing-unit) * 4);">
-             <div class="skeleton skeleton-text" style="width: 50%; height: 1.6em; margin: 0 auto calc(var(--spacing-unit) * 2.5);"></div>
-        </div>
-        <main class="skeleton-forecast-container">
-            <div class="skeleton-card" style="height: 320px;"></div> <div class="skeleton-card" style="height: 320px;"></div> <div class="skeleton-card" style="height: 320px;"></div>
-        </main>
     </div>
 
     <div class="container" id="appContainer" style="display:none;">
@@ -2699,6 +2669,9 @@
             </div>
         </div>
 
+    </div>
+
+    <div class="container">
         <!-- 첨부 예보 앱: Shadow DOM으로 기존 MothNote 스타일과 DOM ID를 격리합니다. -->
         <div id="detailedForecast" aria-label="상세 일별·시간별 예보"></div>
         <template id="detailedForecastTemplate">
@@ -5668,6 +5641,7 @@ main{padding:18px 16px 24px}
 :host([data-theme]) .detailed-forecast-body { background:transparent; }
 
 .detailed-forecast-body > main { width:100%; min-width:0; max-width:none; }
+:host, *, *::before, *::after { transition: none !important; scroll-behavior: auto !important; }
 </style>
             <div class="detailed-forecast-body">
 <main>
@@ -5766,6 +5740,37 @@ main{padding:18px 16px 24px}
             </div>
         </section>
 
+    </div>
+
+    <div id="forecastSkeleton" class="container">
+        <section class="skeleton-briefing-remainder-section">
+            <div class="skeleton skeleton-text" style="width: 34%; height: 1.4em; margin-bottom: calc(var(--spacing-unit) * 2.5);"></div>
+            <div class="briefing-list">
+                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
+                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
+                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
+                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
+                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
+                <div class="skeleton skeleton-text" style="height: 4.7em;"></div>
+            </div>
+        </section>
+        <section class="skeleton-next-24h-section" style="margin-bottom: calc(var(--spacing-unit) * 4);">
+            <div class="skeleton skeleton-text" style="width: 35%; height: 1.5em; margin-bottom: calc(var(--spacing-unit) * 2.5);"></div>
+            <div class="next-24h-scroll">
+                <div class="skeleton skeleton-text" style="height: 10em;"></div>
+                <div class="skeleton skeleton-text" style="height: 10em;"></div>
+                <div class="skeleton skeleton-text" style="height: 10em;"></div>
+                <div class="skeleton skeleton-text" style="height: 10em;"></div>
+            </div>
+        </section>
+        <div class="weekly-temp-chart-container skeleton" style="height: 380px; margin-bottom: calc(var(--spacing-unit) * 4);">
+             <div class="skeleton skeleton-text" style="width: 50%; height: 1.6em; margin: 0 auto calc(var(--spacing-unit) * 2.5);"></div>
+        </div>
+        <main class="skeleton-forecast-container">
+            <div class="skeleton-card" style="height: 320px;"></div> <div class="skeleton-card" style="height: 320px;"></div> <div class="skeleton-card" style="height: 320px;"></div>
+        </main>
+    </div>
+    <div id="forecastSections" class="container" style="display:none;">
         <section class="outfit-weather-section" id="outfitWeatherSection" aria-label="현재·오늘·내일 옷차림 추천">
             <article class="outfit-feature-card outfit-closet-card" aria-labelledby="outfitClosetTitle">
                 <div class="outfit-section-head">
@@ -5876,6 +5881,9 @@ main{padding:18px 16px 24px}
             8일차 이후 카드에는 경향 관련 표시가 함께 붙습니다.
         </div>
 
+    </div>
+
+    <div class="container">
         <section id="monthlyWeather" class="monthly-weather" aria-label="월간 날씨 달력과 전년 비교" hidden>
             <div class="mw-overview" role="group" aria-label="날씨 요약">
                 <div class="mw-stat mw-today-stat">
@@ -5979,9 +5987,6 @@ main{padding:18px 16px 24px}
 
     <div id="error" style="display:none;"><span>⚠️</span>날씨 정보를 가져오는데 실패했습니다. 나중에 다시 시도해주세요.</div>
     <p id="lastUpdated" class="last-updated-timestamp"></p>
-
-    <script src="sanitizer-runtime.js"></script>
-    <script src="weather.js"></script>
 
     <footer class="page-footer">
         <p id="dataSourceCredit">

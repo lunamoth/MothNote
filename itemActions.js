@@ -602,19 +602,13 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
             try {
                 const sessionAtStart = state.lastActiveNotePerFolder;
                 const sessionLastActiveSnapshot = normalizeLastActiveNoteMap(sessionAtStart);
-                const memorySnapshot = {
-                    folders: state.folders,
-                    trash: state.trash,
-                    favorites: Array.from(state.favorites),
-                    lastSavedTimestamp: state.lastSavedTimestamp,
-                    lastActiveNotePerFolder: sessionLastActiveSnapshot
-                };
+                // 커밋된 즐겨찾기는 교체 단위로 갱신됩니다. 메모리 폴백을 쓸 때만 배열로 복사합니다.
+                const { folders, trash, favorites, lastSavedTimestamp } = state;
 
                 // 저장 직전의 기준 appState를 읽어 연속 작업 간 read-modify-write 안정성을 유지합니다.
                 const storedResult = await storageGet('appState');
                 const hasStoredAppState = Object.prototype.hasOwnProperty.call(storedResult || {}, 'appState');
-                let baseData = memorySnapshot;
-                let baseDataIsDetachedFromLiveState = false;
+                let dataCopy;
 
                 if (hasStoredAppState) {
                     // [CRITICAL BUG FIX] 저장소에 appState가 있는데 구조가 손상된 경우 메모리 스냅샷으로
@@ -629,7 +623,7 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                     }
 
                     const verifiedStoredData = verification.sanitizedData;
-                    baseData = {
+                    dataCopy = {
                         folders: verifiedStoredData.folders,
                         trash: verifiedStoredData.trash,
                         favorites: verifiedStoredData.favorites || [],
@@ -641,13 +635,13 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                             ...sessionLastActiveSnapshot
                         }
                     };
-                    // 저장소 키가 없어 메모리 데이터를 사용한 경우에만 별도 복제가 필요합니다.
-                    baseDataIsDetachedFromLiveState = true;
+                } else {
+                    dataCopy = JSON.parse(JSON.stringify({
+                        folders, trash, favorites: Array.from(favorites), lastSavedTimestamp,
+                        lastActiveNotePerFolder: sessionLastActiveSnapshot
+                    }));
                 }
 
-                const dataCopy = baseDataIsDetachedFromLiveState
-                    ? baseData
-                    : JSON.parse(JSON.stringify(baseData));
                 const result = await updateFn(dataCopy);
 
                 if (result == null) {
@@ -661,7 +655,7 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
 
                 resultPayload = payload ?? null;
                 newData.lastSavedTimestamp = Date.now();
-                const cleanSessionMap = canonicalizeDataBeforeSave(newData);
+                const { cleanSessionMap, favorites: committedFavorites } = canonicalizeDataBeforeSave(newData);
 
                 await storageSet({ appState: newData });
 
@@ -704,7 +698,8 @@ export const performTransactionalUpdate = async (updateFn, { allowDuringInitiali
                     ...nextView,
                     folders: newData.folders,
                     trash: newData.trash,
-                    favorites: new Set(newData.favorites || []),
+                    // 저장 직전 소속과 중복을 확인한 집합은 쓰기 성공 후에만 화면에 전달합니다.
+                    favorites: committedFavorites,
                     lastSavedTimestamp: newData.lastSavedTimestamp,
                     lastActiveNotePerFolder
                 });
@@ -818,7 +813,7 @@ const createSessionMapCleaner = (data, folderIds, owners) => {
         return false;
     };
 
-    return (sessionMap) => {
+    const cleanSessionMap = (sessionMap) => {
         const cleaned = {};
         for (const [folderId, noteId] of Object.entries(sessionMap || {})) {
             const normalizedNoteId = String(noteId);
@@ -826,6 +821,7 @@ const createSessionMapCleaner = (data, folderIds, owners) => {
         }
         return cleaned;
     };
+    return { cleanSessionMap, favorites };
 };
 
 const canonicalizeDataBeforeSave = (data) => {
@@ -879,9 +875,9 @@ const canonicalizeDataBeforeSave = (data) => {
         }
     });
 
-    const cleanSessionMap = createSessionMapCleaner(data, folderIds, owners);
-    data.lastActiveNotePerFolder = cleanSessionMap(data.lastActiveNotePerFolder);
-    return cleanSessionMap;
+    const context = createSessionMapCleaner(data, folderIds, owners);
+    data.lastActiveNotePerFolder = context.cleanSessionMap(data.lastActiveNotePerFolder);
+    return context;
 };
 
 const getNextActiveNoteAfterDeletion = (deletedNoteId, notesInView) => {
@@ -1757,12 +1753,24 @@ export const preserveUnchangedEditorContent = (storedContent, editorContent) => 
     if (storedContent.length > MAX_CACHED_EDITOR_CONTENT) {
         const last = storedContent.charCodeAt(storedContent.length - 1);
         if (current.charCodeAt(current.length - 1) !== (last === 13 ? 10 : last)) return current;
+        // 대형 가져오기 노트는 전체 LF 사본을 만들지 않고 원문과 입력값을 비교합니다.
+        // CRLF와 단독 CR만 LF 한 글자로 읽고, 실제 편집 지점에서 즉시 종료합니다.
+        let cr = storedContent.indexOf('\r');
+        if (cr < 0) return current;
+        let sourceStart = 0, editorStart = 0;
+        while (cr >= 0) {
+            const editorEnd = editorStart + (cr - sourceStart);
+            if (current.charCodeAt(editorEnd) !== 10
+                || storedContent.slice(sourceStart, cr) !== current.slice(editorStart, editorEnd)) return current;
+            editorStart = editorEnd + 1;
+            sourceStart = cr + (storedContent.charCodeAt(cr + 1) === 10 ? 2 : 1);
+            cr = storedContent.indexOf('\r', sourceStart);
+        }
+        return storedContent.slice(sourceStart) === current.slice(editorStart) ? storedContent : current;
     }
     const normalized = storedContent.includes('\r')
         ? storedContent.replace(/\r\n?/g, '\n') : storedContent;
-    if (storedContent.length <= MAX_CACHED_EDITOR_CONTENT) {
-        lastNormalizedEditorContent = { source: storedContent, normalized };
-    }
+    lastNormalizedEditorContent = { source: storedContent, normalized };
     return normalized === current ? storedContent : current;
 };
 

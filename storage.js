@@ -135,8 +135,12 @@ const getTrashItemKind = item => {
 // 같은 유형의 원본 ID가 둘 이상이면 즐겨찾기·활성 노트·원래 폴더 등의 참조가
 // 어느 항목을 가리켰는지 무손실로 판별할 수 없습니다. 이런 상태를 임의로 첫 번째
 // 항목에 연결한 뒤 저장하면 손상 원본보다 복구 가능성이 더 낮아지므로 자동 정제하지 않습니다.
-const findAmbiguousDuplicateOriginalId = (data, seenFolderIds = new Set(), seenNoteIds = new Set()) => {
+const findAmbiguousDuplicateOriginalId = (data, seenFolderIds = new Set(), seenNoteIds = new Set(), idCheck = null) => {
     const register = (seenIds, rawId, itemType) => {
+        if (idCheck?.allCanonical) {
+            const prefix = itemType === CONSTANTS.ITEM_TYPE.FOLDER ? CONSTANTS.ID_PREFIX.FOLDER : CONSTANTS.ID_PREFIX.NOTE;
+            idCheck.allCanonical = isValidItemIdForType(rawId, prefix);
+        }
         if (rawId === undefined || rawId === null) return null;
         const normalizedId = String(rawId);
         if (!normalizedId) return null;
@@ -300,13 +304,13 @@ export const saveSession = ({ allowDuringInitialization = false } = {}) => {
 };
 
 
-const buildDataReferenceContext = (data, verifiedOwners = null) => {
+const buildDataReferenceContext = (data, verifiedOwners = null, verifiedFavorites = null) => {
     const folders = Array.isArray(data?.folders) ? data.folders : [];
     const trash = Array.isArray(data?.trash) ? data.trash : [];
-    const rawFavorites = data?.favorites instanceof Set
-        ? Array.from(data.favorites)
-        : (Array.isArray(data?.favorites) ? data.favorites : []);
-    const favorites = new Set(rawFavorites.map(String));
+    const favorites = verifiedFavorites ?? new Set();
+    if (!verifiedFavorites && (data?.favorites instanceof Set || Array.isArray(data?.favorites))) {
+        data.favorites.forEach(id => favorites.add(String(id)));
+    }
 
     // 검증된 저장본은 노트 ID가 유일합니다. 정제 도중 기록한 소속을 공유합니다.
     // 복구·내보내기 등 검증 전의 원본은 기존 방식으로 폴더별 소속을 확인합니다.
@@ -421,7 +425,7 @@ const createUnrecoverableAppStateError = message => {
  * @param {object} data - chrome.storage.local에서 로드한 appState 객체
  * @returns {{sanitizedData: object, wasSanitized: boolean, shouldNotify: boolean, isTopLevelInvalid: boolean, referenceContext?: object|null, idUpdateMap: Map<string, string>, folderIdUpdateMap: Map<string, string>, noteIdUpdateMap: Map<string, string>}}
  */
-export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
+export const verifyAndSanitizeLoadedData = (data, noteDraft = null, { forStartup = false } = {}) => {
     const emptyMaps = {
         idUpdateMap: new Map(),
         folderIdUpdateMap: new Map(),
@@ -516,10 +520,14 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     // 손상 데이터의 의미를 임의로 확정한 뒤 chrome.storage에 다시 저장할 수 있었습니다.
     // 무손실 판별이 불가능한 경우 원본을 그대로 보존하고 자동 저장을 차단합니다.
     // 중복 검사 때 이미 모은 원본 ID를 아래 구버전 참조 맵에서도 사용합니다.
-    // 정제 후의 ID 충돌은 기존처럼 별도의 usedIds로 확인합니다.
+    // 모든 ID가 예약어가 아닌 정상 문자열이고 두 접두사가 서로 구분되면
+    // 유형별 중복 검사가 전체 중복 검사도 충족합니다. 하나라도 보정 대상이면
+    // 처음부터 기존 교차 유형 검사와 ID 재발급을 모두 수행합니다.
     const seenOriginalFolderIds = new Set();
     const seenOriginalNoteIds = new Set();
-    const ambiguousDuplicateId = findAmbiguousDuplicateOriginalId(data, seenOriginalFolderIds, seenOriginalNoteIds);
+    const { FOLDER, NOTE } = CONSTANTS.ID_PREFIX;
+    const idCheck = { allCanonical: !FOLDER.startsWith(NOTE) && !NOTE.startsWith(FOLDER) };
+    const ambiguousDuplicateId = findAmbiguousDuplicateOriginalId(data, seenOriginalFolderIds, seenOriginalNoteIds, idCheck);
     if (ambiguousDuplicateId) {
         console.warn(
             `[Data Sanitization] Duplicate ${ambiguousDuplicateId.itemType} ID "${ambiguousDuplicateId.id}" was detected. `
@@ -535,7 +543,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
 
     const folderIdUpdateMap = new Map();
     const noteIdUpdateMap = new Map();
-    const usedIds = new Set(RESERVED_ITEM_IDS);
+    const usedIds = idCheck.allCanonical ? null : new Set(RESERVED_ITEM_IDS);
     let changesMade = false;
     let notifyChangesMade = false;
 
@@ -571,6 +579,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     };
 
     const normalizeId = (item, prefix, itemType) => {
+        if (!usedIds) return item.id;
         const oldId = item.id === undefined || item.id === null ? '' : String(item.id);
         const isFolder = itemType === CONSTANTS.ITEM_TYPE.FOLDER;
         const updateMap = isFolder ? folderIdUpdateMap : noteIdUpdateMap;
@@ -604,7 +613,9 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
     data.favorites = ensureArray(data.favorites);
     data.lastActiveNotePerFolder = ensureObject(data.lastActiveNotePerFolder);
 
-    const needsReferences = Object.keys(data.lastActiveNotePerFolder).length > 0;
+    // 시작 시에는 저장본에 선택 이력이 없어도 별도 세션의 폴더·노트 소속을 검사합니다.
+    // 이미 방문하는 노트에서 소속을 기록해 이후 폴더별 Set과 전체 Set의 중복 생성을 피합니다.
+    const needsReferences = forStartup || Object.keys(data.lastActiveNotePerFolder).length > 0;
     const activeNoteIds = needsReferences ? new Map() : new Set();
     const normalizeNote = (rawNote, isTrash = false, folderId = null) => {
         if (!rawNote || typeof rawNote !== 'object' || Array.isArray(rawNote)) {
@@ -711,12 +722,13 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
 
     // 즐겨찾기는 노트 ID 맵만 적용해야 폴더/노트 간 손상 ID 충돌에서도 잘못된 유형으로 이동하지 않습니다.
     const originalFavorites = data.favorites;
-    const normalizedFavorites = Array.from(new Set(originalFavorites
-        .map(id => {
-            const normalizedId = String(id);
-            return noteIdUpdateMap.get(normalizedId) || normalizedId;
-        })
-        .filter(id => activeNoteIds.has(id))));
+    const favoriteIds = new Set();
+    originalFavorites.forEach(id => {
+        const key = String(id);
+        const normalizedId = noteIdUpdateMap.get(key) || key;
+        if (activeNoteIds.has(normalizedId)) favoriteIds.add(normalizedId);
+    });
+    const normalizedFavorites = Array.from(favoriteIds);
     if (normalizedFavorites.length !== originalFavorites.length
         || normalizedFavorites.some((id, index) => !Object.is(id, originalFavorites[index]))) {
         markMinorChanged();
@@ -736,7 +748,7 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null) => {
 
     // 정제한 ID와 소속을 다시 순회하지 않도록, 이 저장본의 세션 검증에서만 공유합니다.
     const referenceContext = needsReferences
-        ? buildDataReferenceContext(data, activeNoteIds) : null;
+        ? buildDataReferenceContext(data, activeNoteIds, favoriteIds) : null;
     const typedIdMaps = { folderIdUpdateMap, noteIdUpdateMap, referenceContext };
     // 실제 폴더뿐 아니라 가상 폴더 세션도 정상 참조로 인정합니다.
     data.lastActiveNotePerFolder = sanitizeLastActiveNoteMap(
@@ -909,7 +921,7 @@ export const loadData = async () => {
                 // get()이 이번 호출에 새로 전달한 객체만 검증합니다. 원본 저장소는 명시적인
                 // set() 전까지 바뀌지 않으므로 모든 본문을 다시 직렬화·파싱할 필요가 없습니다.
                 const verification = verifyAndSanitizeLoadedData(
-                    loadedData, readRecoveryDrafts(pendingEmergencyBackup).noteUpdate
+                    loadedData, readRecoveryDrafts(pendingEmergencyBackup).noteUpdate, { forStartup: true }
                 );
                 if (verification.isTopLevelInvalid) {
                     throw createUnrecoverableAppStateError('저장된 노트 데이터의 최상위 구조가 손상되었습니다. 원본을 보존하기 위해 자동 초기화를 중단했습니다.');
@@ -1577,13 +1589,13 @@ export const loadData = async () => {
             // 앱 초기화 전체가 중단됩니다. 검증된 영속 필드만 명시적으로 투영합니다.
             finalState.folders = authoritativeData.folders;
             finalState.trash = authoritativeData.trash || [];
-            finalState.favorites = new Set(authoritativeData.favorites || []);
+            const startupReferences = authoritativeData === loadedResult.loadedData ? loadedResult.startupReferences : null;
+            finalState.favorites = startupReferences?.favorites ?? new Set(authoritativeData.favorites || []);
             finalState.lastSavedTimestamp = authoritativeData.lastSavedTimestamp ?? null;
             const persistedLastActiveNotePerFolder = authoritativeData.lastActiveNotePerFolder || {};
             // 세션의 폴더별 마지막 노트와 현재 선택을 같은 데이터로 검증합니다.
             // 비상 복구 후 저장소를 다시 읽었다면 이전 스냅샷의 색인을 쓰지 않습니다.
-            const referenceContext = authoritativeData === loadedResult.loadedData && loadedResult.startupReferences
-                ? loadedResult.startupReferences : buildDataReferenceContext(finalState);
+            const referenceContext = startupReferences ?? buildDataReferenceContext(finalState);
 
             // 일부 구버전 appState가 세션 선택을 함께 저장한 경우에만 호환용으로 복원합니다.
             // 그 밖의 임의 키는 런타임 상태에 절대 병합하지 않습니다.
@@ -2561,7 +2573,7 @@ const exportCurrentData = async (settings) => {
             && chrome.runtime
             && typeof chrome.runtime.getManifest === 'function')
             ? chrome.runtime.getManifest().version
-            : '34.0';
+            : '35.4';
 
         // 폴더별 마지막 선택은 appState보다 localStorage 세션에서 더 자주 갱신됩니다.
         // 영구 저장본을 기준으로 백업하되, 현재 세션의 최신 선택을 덮어써서 오래된 탐색 상태가 내보내지지 않게 합니다.

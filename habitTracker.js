@@ -1058,9 +1058,8 @@ document.addEventListener('DOMContentLoaded', () => {
             const { sortBy, showArchived, search } = this.state.filters;
             const searchLower = search.toLowerCase();
 
-            let filteredHabits = this.state.habits
-                .filter(h => h.isArchived === showArchived)
-                .filter(h => h.name.toLowerCase().includes(searchLower));
+            let filteredHabits = this.state.habits.filter(h => h.isArchived === showArchived
+                && (!searchLower || h.name.toLowerCase().includes(searchLower)));
 
             if (['streak', 'completion_rate'].includes(sortBy)) {
                 filteredHabits = filteredHabits.map(h => ({
@@ -1278,7 +1277,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     const logData = habit.logs[dateStr];
                     // 미완료 로그는 타임라인에 표시하지 않으므로 날짜 파싱도 필요 없습니다.
                     if (!logData || !(logData.value > 0)) return;
-                    const logDate = this.parseDateString(dateStr);
+                    const logDate = this.parseDateString(dateStr, true);
                     if (this.getDateString(logDate) === dateStr
                         && this.isHabitCountableOnDate(habit, logDate)) {
                         allLogs.push({ date: logDate, habit, ...logData, isCompleted: this.isHabitCompletedOn(habit, dateStr) });
@@ -2122,15 +2121,17 @@ document.addEventListener('DOMContentLoaded', () => {
             return result;
         },
         calculateHabitStatsUncached(habit) {
-            const today = this.normalizeLocalDate(new Date());
+            const today = this._renderCalculationCache?.today ?? this.normalizeLocalDate(new Date());
             const createdDate = this.getHabitCreatedLocalDate(habit);
             const completedDates = [];
             if (today && createdDate) {
+                const first = createdDate.getTime(), last = today.getTime();
                 for (const dateStr of Object.keys(habit.logs)) {
                     if (!this.isHabitCompletedOn(habit, dateStr)) continue;
-                    const date = this.parseDateString(dateStr);
+                    const date = this.parseDateString(dateStr, true);
+                    const time = date.getTime();
                     // 일정에서 빠진 과거 기록은 데이터에 남기고 완료 통계에서 제외합니다.
-                    if (date >= createdDate && date <= today && this.getDateString(date) === dateStr
+                    if (time >= first && time <= last && this.getDateString(date) === dateStr
                         && this.isHabitForDate(habit, date)) completedDates.push(date);
                 }
             }
@@ -2259,14 +2260,15 @@ document.addEventListener('DOMContentLoaded', () => {
             if (cache && cache.size < 4096 && Number.isFinite(key)) cache.set(key, value);
             return value;
         },
-        parseDateString(dateStr) {
+        parseDateString(dateStr, readOnly = false) {
             const cache = this._renderCalculationCache?.parsedDates;
             const cached = cache?.get(dateStr);
-            if (cached !== undefined) return new Date(cached);
+            if (cached !== undefined) return readOnly && cached instanceof Date ? cached : new Date(cached);
             const [year, month, day] = dateStr.split('-').map(Number);
             const date = new Date(year, month - 1, day);
-            // Date는 호출자가 변경할 수 있으므로 객체 대신 시각만 저장합니다.
-            if (cache && cache.size < 4096 && dateStr.length <= 32) cache.set(dateStr, date.getTime());
+            // 한 번의 렌더 안에서 통계와 타임라인의 읽기 전용 날짜만 공유합니다.
+            // 날짜 이동 등 원본을 바꾸는 호출에는 항상 독립적인 Date를 전달합니다.
+            if (cache && cache.size < 4096 && dateStr.length <= 32) cache.set(dateStr, readOnly ? date : date.getTime());
             return date;
         },
         normalizeLocalDate(date) {

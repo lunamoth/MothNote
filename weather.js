@@ -173,11 +173,16 @@
             && (!data.daily || data.daily.time?.[0] === today);
     }
 
-    const readFreshWeatherCache = (key, now, payloadValidator) => {
+    const readFreshWeatherCache = (key, now, payloadValidator, staged = null, preview = false) => {
         const cachedString = localStorage.getItem(key);
         if (!cachedString) return null;
 
         try {
+            if (staged && staged.raw === cachedString) {
+                const age = now - staged.timestamp;
+                if (age >= 0 && age < CONFIG.REFRESH_INTERVAL_MINUTES * 60000
+                    && isWeatherCacheForLocalToday(staged.data, now)) return staged;
+            }
             const parsed = JSON.parse(cachedString);
             const timestamp = toFiniteNumber(parsed?.timestamp);
             const cachedLat = toFiniteNumber(parsed?.lat);
@@ -196,15 +201,17 @@
             if (isValid) {
                 // 검증에는 숫자로 정규화한 값을 사용하면서 원본 문자열을 그대로 반환하면
                 // Date 생성 시 Invalid Date가 되거나 좌표/시각의 타입이 호출 경로마다 달라집니다.
-                return { ...parsed, timestamp, lat: cachedLat, lon: cachedLon };
+                const valid = { ...parsed, timestamp, lat: cachedLat, lon: cachedLon };
+                if (preview) valid.raw = cachedString;
+                return valid;
             }
         } catch (error) {
-            console.warn(`날씨 캐시(${key})를 읽지 못해 새로 갱신합니다.`, error);
+            if (!preview) console.warn(`날씨 캐시(${key})를 읽지 못해 새로 갱신합니다.`, error);
         }
 
         // 시계가 뒤로 바뀌어 미래 타임스탬프가 되었거나 페이로드가 손상된 캐시는
         // 유효한 1시간 캐시로 간주하지 않고 제거한 뒤 네트워크에서 다시 가져옵니다.
-        removeWeatherCacheEntry(key);
+        if (!preview) removeWeatherCacheEntry(key);
         return null;
     };
 
@@ -236,6 +243,9 @@
     const DOM = {
         appContainer: document.getElementById('appContainer'),
         loadingSkeleton: document.getElementById('loadingSkeleton'),
+        forecastSkeleton: document.getElementById('forecastSkeleton'),
+        forecastSections: document.getElementById('forecastSections'),
+        dashboardPreview: document.getElementById('dashboardWeatherPreview'),
         forecastContainer: document.getElementById('forecastContainer'),
         forecastTrendNotice: document.getElementById('forecastTrendNotice'),
         twoWeekTrendSection: document.getElementById('twoWeekTrendSection'),
@@ -1296,7 +1306,12 @@
         return sum / hours;
     }
 
+    // 같은 응답의 브리핑·대기질·옷차림에서 동일한 24시간 집계를 공유합니다.
+    // 응답 객체는 읽기만 하며 새 응답, 다른 날짜 자료 또는 기준 시각에는 다시 계산합니다.
+    const airMetrics = new WeakMap();
     function getAirQualityMetrics(aqiData, dailyData, currentTime) {
+        const cached = airMetrics.get(aqiData);
+        if (cached && cached.daily === dailyData && cached.time === currentTime) return cached.value;
         const current = aqiData?.current || null;
         const hourly = aqiData?.hourly || null;
         const pm10Current = current?.pm10 ?? null;
@@ -1322,7 +1337,7 @@
             || ['나쁨', '매우 나쁨'].includes(pm10Info.level)
             || ['나쁨', '매우 나쁨'].includes(pm25Info.level)
             || hasCurrentParticulateWarning;
-        return {
+        const value = {
             pm10Current,
             pm25Current,
             pm10Avg24,
@@ -1341,6 +1356,10 @@
             no2: current?.nitrogen_dioxide ?? null,
             ozone: current?.ozone ?? null
         };
+        if (aqiData && typeof aqiData === 'object') {
+            airMetrics.set(aqiData, { daily: dailyData, time: currentTime, value });
+        }
+        return value;
     }
 
     function getToneFromSeverity(severity) {
@@ -1644,10 +1663,32 @@
         return data;
     }
 
+    // 읽기 전용 시간 배열이 정확히 1시간 간격인지 응답별로 한 번 검증합니다.
+    // 누락, 중복, 일광절약시간 전환 등으로 간격이 다르면 기존 탐색과 중복 검사를 사용합니다.
+    const regularHourOrigins = new WeakMap();
+    function regularHourOrigin(times) {
+        const cached = regularHourOrigins.get(times);
+        if (cached !== undefined) return cached;
+        const first = parseWeatherWallTime(times[0]);
+        let origin = Number.isFinite(first) ? first : null;
+        for (let i = 1; origin !== null && i < times.length; i++) {
+            if (parseWeatherWallTime(times[i]) !== first + i * 3600000) origin = null;
+        }
+        regularHourOrigins.set(times, origin);
+        return origin;
+    }
+
     function getClosestHourlyIndex(currentTime, hourly) {
         if (!Array.isArray(hourly?.time) || !hourly.time.length) return -1;
         const currentDate = parseWeatherWallTime(currentTime);
         if (!Number.isFinite(currentDate)) return -1;
+        const origin = regularHourOrigin(hourly.time);
+        if (origin !== null) {
+            const offset = currentDate - origin;
+            // 정확히 30분 차이인 경우 기존 순회와 동일하게 앞 시각을 선택합니다.
+            const index = Math.min(hourly.time.length - 1, Math.max(0, Math.ceil((offset - 1800000) / 3600000)));
+            return Math.abs(offset - index * 3600000) < 3600000 ? index : -1;
+        }
         let closestIndex = -1;
         let closestDiff = Infinity;
         hourly.time.forEach((timeStr, index) => {
@@ -1664,6 +1705,12 @@
         if (!Array.isArray(hourly?.time) || !hourly.time.length) return -1;
         const currentDate = parseWeatherWallTime(currentTime);
         if (!Number.isFinite(currentDate)) return -1;
+        const origin = regularHourOrigin(hourly.time);
+        if (origin !== null) {
+            const offset = currentDate - origin;
+            const index = Math.max(0, Math.ceil(offset / 3600000));
+            return index < hourly.time.length && index * 3600000 - offset < 3600000 ? index : -1;
+        }
         const index = hourly.time.findIndex(time => parseWeatherWallTime(time) >= currentDate);
         return index >= 0 && parseWeatherWallTime(hourly.time[index]) - currentDate < 3600000 ? index : -1;
     }
@@ -1673,6 +1720,12 @@
         if (!Array.isArray(hourly?.time) || !hourly.time.length) return -1;
         const currentDate = parseWeatherWallTime(currentTime);
         if (!Number.isFinite(currentDate)) return -1;
+        const origin = regularHourOrigin(hourly.time);
+        if (origin !== null) {
+            const offset = currentDate - origin;
+            const index = Math.max(0, Math.floor(offset / 3600000) + 1);
+            return index < hourly.time.length && index * 3600000 - offset <= 3600000 ? index : -1;
+        }
         const index = hourly.time.findIndex(time => parseWeatherWallTime(time) > currentDate);
         return index >= 0 && parseWeatherWallTime(hourly.time[index]) - currentDate <= 3600000 ? index : -1;
     }
@@ -1683,11 +1736,13 @@
         if (!Number.isFinite(first)) return [];
         const end = Math.min(startIndex + hours, hourly[variable].length, hourly.time.length);
         const values = [];
-        const seen = new Set();
+        const seen = regularHourOrigin(hourly.time) === null ? new Set() : null;
         for (let index = startIndex; index < end; index += 1) {
-            const time = parseWeatherWallTime(hourly.time[index]);
-            if (!Number.isFinite(time) || time < first || time >= first + hours * 3600000 || seen.has(time)) continue;
-            seen.add(time);
+            if (seen) {
+                const time = parseWeatherWallTime(hourly.time[index]);
+                if (!Number.isFinite(time) || time < first || time >= first + hours * 3600000 || seen.has(time)) continue;
+                seen.add(time);
+            }
             const value = toFiniteNumber(hourly[variable][index]);
             if (value !== null) values.push(value);
         }
@@ -1816,7 +1871,7 @@
     function applyTheme(theme) {
         document.documentElement.setAttribute('data-theme', theme);
         detailedForecast?.setTheme(theme);
-        if (DOM.appContainer.style.display === 'block' || DOM.appContainer.style.display === '') {
+        if (DOM.appContainer.style.display !== 'none' || _appState.weeklyTempChartInstance || _appState.hourlyTempChartInstance) {
             const newChartColors = getChartColors();
             if (_appState.weeklyTempChartInstance) {
                 updateChartInstanceColors(_appState.weeklyTempChartInstance, newChartColors, 'weekly');
@@ -1844,10 +1899,10 @@
         };
     }
     
-    function getBaseChartOptions() {
-        const colors = getChartColors();
+    function getBaseChartOptions(colors) {
         return {
             responsive: true, maintainAspectRatio: false,
+            animation: false,
             plugins: {
                 legend: { labels: { color: colors.primaryTextColor, font: { size: 13, family: colors.fontFamily }}},
                 tooltip: {
@@ -1903,6 +1958,12 @@
     function renderSkeleton(show = true) {
         DOM.loadingSkeleton.style.display = show ? 'block' : 'none';
         DOM.appContainer.style.display = show ? 'none' : 'block';
+        // 10일 예보와 날씨 비교는 독립적으로 응답합니다. 준비된 영역까지 숨기지 않습니다.
+        DOM.forecastSkeleton.style.display = show ? 'block' : 'none';
+        DOM.forecastSections.style.display = show ? 'none' : 'block';
+        delete DOM.forecastSkeleton.dataset.waitingAir;
+        delete DOM.forecastSections.dataset.waitingAir;
+        if (!show) stopDashboardPreview();
     }
 
     function renderError(message, url = null) {
@@ -2057,8 +2118,8 @@
         }
     }
 
+    const allowedTones = new Set(['good', 'warn', 'danger', 'info']);
     function briefingItem(icon, title, body, tag = '', tone = 'info') {
-        const allowedTones = new Set(['good', 'warn', 'danger', 'info']);
         const safeTone = allowedTones.has(String(tone)) ? String(tone) : 'info';
         const tagMarkup = tag ? `<em class="briefing-tag ${safeTone}">${escapeHTML(tag)}</em>` : '';
         return `<div class="briefing-item"><span class="briefing-icon" aria-hidden="true">${escapeHTML(icon)}</span><span><span class="briefing-title-row"><strong>${escapeHTML(title)}</strong>${tagMarkup}</span><span>${escapeHTML(body)}</span></span></div>`;
@@ -2205,14 +2266,26 @@
         setSafeHTML(DOM.next24HoursList, cards.join(''));
     }
 
+    // 7개의 차트 라벨과 16개의 카드는 같은 한국어 날짜 표기를 사용합니다.
+    let monthDayFormat, weekdayFormat;
+    function formatForecastDay(date, weekday = false) {
+        if (!Number.isFinite(date.getTime())) return date.toLocaleDateString('ko-KR');
+        if (weekday) {
+            weekdayFormat ??= new Intl.DateTimeFormat('ko-KR', { timeZone: 'UTC', weekday: 'long' });
+            return weekdayFormat.format(date);
+        }
+        monthDayFormat ??= new Intl.DateTimeFormat('ko-KR', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+        return monthDayFormat.format(date);
+    }
+
     function renderWeeklyTempChart(dailyData) {
         if (!dailyData?.time?.length) return;
         const limit = Math.min(7, dailyData.time.length);
-        const labels = dailyData.time.slice(0, limit).map(dateStr => new Date(`${dateStr}T00:00:00Z`).toLocaleDateString('ko-KR', { timeZone: 'UTC', month: 'short', day: 'numeric' }));
+        const labels = dailyData.time.slice(0, limit).map(dateStr => formatForecastDay(new Date(`${dateStr}T00:00:00Z`)));
         const maxTemps = Array.isArray(dailyData.temperature_2m_max) ? dailyData.temperature_2m_max.slice(0, limit) : [];
         const minTemps = Array.isArray(dailyData.temperature_2m_min) ? dailyData.temperature_2m_min.slice(0, limit) : [];
         const chartColors = getChartColors();
-        const baseOptions = getBaseChartOptions();
+        const baseOptions = getBaseChartOptions(chartColors);
         const ctx = DOM.weeklyTempChartCanvas.getContext('2d');
 
         if (_appState.weeklyTempChartInstance) _appState.weeklyTempChartInstance.destroy();
@@ -2233,15 +2306,63 @@
         });
     }
 
-    function createForecastCardHTML(dayData, index, hourlyAqiData, options = {}) {
+    // 시각을 날짜별로 한 번만 분류합니다. 중복·누락 시각의 24시간 판정은 그대로 유지합니다.
+    function groupDailyAirQuality(hourly) {
+        const days = new Map();
+        if (!Array.isArray(hourly?.time)) return days;
+        hourly.time.forEach((time, index) => {
+            if (typeof time !== 'string' || time[10] !== 'T') return;
+            const day = time.slice(0, 10);
+            const timestamp = parseWeatherWallTime(time);
+            if (!Number.isFinite(timestamp)) return;
+            let entry = days.get(day);
+            if (!entry) {
+                entry = { midnight: parseWeatherWallTime(day + 'T00:00'), seenHours: 0,
+                    duplicate: false, count: 0, pm10: 0, pm25: 0 };
+                days.set(day, entry);
+            }
+            const offset = timestamp - entry.midnight;
+            if (offset < 0 || offset >= 86400000 || offset % 3600000 !== 0) return;
+            // 0~23시 중 이미 본 시각을 24비트에 기록합니다. 결측 행도 중복 검사에 포함합니다.
+            const hourBit = 1 << (offset / 3600000);
+            if (entry.seenHours & hourBit) { entry.duplicate = true; return; }
+            entry.seenHours |= hourBit;
+            const pm10 = toFiniteNumber(hourly.pm10?.[index]);
+            const pm25 = toFiniteNumber(hourly.pm2_5?.[index]);
+            if (pm10 !== null && pm10 >= 0 && pm25 !== null && pm25 >= 0) {
+                entry.count++;
+                entry.pm10 += pm10;
+                entry.pm25 += pm25;
+            }
+        });
+        return days;
+    }
+
+    function dailyAirContent(air) {
+        if (air && !air.duplicate && air.count === 24) {
+            const avgPm10 = air.pm10 / air.count;
+            const avgPm25 = air.pm25 / air.count;
+            const pm10Info = getAqiLevel('pm10', avgPm10);
+            const pm25Info = getAqiLevel('pm2_5', avgPm25);
+            return `
+                    <span class="label">대기질 (PM10 / PM2.5)</span>
+                    <span class="value">${pm10Info.level} (${Math.round(avgPm10)}) / ${pm25Info.level} (${Math.round(avgPm25)})</span>
+                `;
+        }
+        return air?.count > 0
+            ? `<span class="label">대기질</span><span class="value">일부 자료 (${air.count}/24시간)</span>`
+            : '<span class="label">대기질</span><span class="value">정보 없음</span>';
+    }
+
+    function createForecastCardHTML(dayData, index, airByDay, options = {}) {
         const isTrendCard = Boolean(options.isTrendCard);
         const dateString = dayData.time[index];
         const dateObj = new Date(`${dateString}T00:00:00Z`);
         
-        const dayNameOriginal = dateObj.toLocaleDateString('ko-KR', { timeZone: 'UTC', weekday: 'long' });
+        const dayNameOriginal = formatForecastDay(dateObj, true);
         const dayNameFormattedForCard = `(${dayNameOriginal})`;
 
-        const monthDay = dateObj.toLocaleDateString('ko-KR', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+        const monthDay = formatForecastDay(dateObj);
         const weatherDetails = getWeatherDetails(dayData.weather_code?.[index], true);
 
         const tempMin = formatNumber(dayData.temperature_2m_min?.[index]);
@@ -2268,44 +2389,7 @@
         const knownDry = total === 0 || (total === null && rain === 0 && showers === 0 && snow === 0);
         const precipType = types.length ? types.join(' ') : (knownDry ? '없음' : '유형 미상');
         
-        let dailyAqiHTML = `<div class="detail-item air-quality"><span class="label">대기질</span><span class="value">정보 없음</span></div>`;
-        if (hourlyAqiData?.time?.length > 0) {
-            const dateStr = dateString;
-            const todaysAqiPm10 = [];
-            const todaysAqiPm25 = [];
-            const times = new Set();
-            const observedTimes = new Set();
-            let duplicated = false;
-            const midnight = parseWeatherWallTime(`${dateStr}T00:00`);
-            hourlyAqiData.time.forEach((time, i) => {
-                if (typeof time !== 'string' || !time.startsWith(dateStr + 'T')) return;
-                const timestamp = parseWeatherWallTime(time);
-                if (!Number.isFinite(timestamp) || timestamp < midnight || timestamp >= midnight + 24 * 3600000
-                    || (timestamp - midnight) % 3600000 !== 0) return;
-                if (observedTimes.has(timestamp)) { duplicated = true; return; }
-                observedTimes.add(timestamp);
-                const pm10 = toFiniteNumber(hourlyAqiData.pm10?.[i]);
-                const pm25 = toFiniteNumber(hourlyAqiData.pm2_5?.[i]);
-                if (pm10 !== null && pm10 >= 0 && pm25 !== null && pm25 >= 0) {
-                    times.add(timestamp);
-                    todaysAqiPm10.push(pm10);
-                    todaysAqiPm25.push(pm25);
-                }
-            });
-
-            if (!duplicated && times.size === 24) {
-                const avgPm10 = todaysAqiPm10.reduce((a, b) => a + b, 0) / todaysAqiPm10.length;
-                const avgPm25 = todaysAqiPm25.reduce((a, b) => a + b, 0) / todaysAqiPm25.length;
-                const pm10Info = getAqiLevel('pm10', avgPm10);
-                const pm25Info = getAqiLevel('pm2_5', avgPm25);
-                dailyAqiHTML = `<div class="detail-item air-quality">
-                    <span class="label">대기질 (PM10 / PM2.5)</span>
-                    <span class="value">${pm10Info.level} (${Math.round(avgPm10)}) / ${pm25Info.level} (${Math.round(avgPm25)})</span>
-                </div>`;
-            } else if (times.size > 0) {
-                dailyAqiHTML = `<div class="detail-item air-quality"><span class="label">대기질</span><span class="value">일부 자료 (${times.size}/24시간)</span></div>`;
-            }
-        }
+        const dailyAqiHTML = `<div class="detail-item air-quality">${dailyAirContent(airByDay.get(dateString))}</div>`;
 
         const trendAssessment = isTrendCard ? getTwoWeekTrendAssessment(dayData, index) : null;
         const trendDetailHTML = trendAssessment
@@ -2351,28 +2435,57 @@
         return card;
     }
 
-    function renderDailyForecasts(dailyData, hourlyAqiData) {
-        DOM.forecastContainer.textContent = '';
-        if (!dailyData?.time?.length) {
-            console.warn("Daily forecast data is missing.");
-            if (DOM.forecastTrendNotice) DOM.forecastTrendNotice.style.display = 'none';
-            return;
-        }
-
+    function buildDailyCards(dailyData, hourlyAqiData) {
         const limit = Math.min(16, dailyData.time.length);
-        if (DOM.forecastTrendNotice) DOM.forecastTrendNotice.style.display = limit > 7 ? '' : 'none';
-
         const fragment = document.createDocumentFragment();
+        const airByDay = groupDailyAirQuality(hourlyAqiData);
         for (let i = 0; i < limit; i += 1) {
             try {
-                fragment.appendChild(createForecastCardHTML(dailyData, i, hourlyAqiData, { isTrendCard: i >= 7 }));
+                fragment.appendChild(createForecastCardHTML(dailyData, i, airByDay, { isTrendCard: i >= 7 }));
             } catch (error) {
                 console.error("Error creating forecast card for index:", i, error);
             }
         }
-        DOM.forecastContainer.appendChild(fragment);
+        return fragment;
     }
 
+    function renderDailyForecasts(dailyData, hourlyAqiData, cards = null) {
+        if (!dailyData?.time?.length) {
+            DOM.forecastContainer.textContent = '';
+            console.warn("Daily forecast data is missing.");
+            if (DOM.forecastTrendNotice) DOM.forecastTrendNotice.style.display = 'none';
+            return;
+        }
+        if (DOM.forecastTrendNotice) DOM.forecastTrendNotice.style.display = dailyData.time.length > 7 ? '' : 'none';
+        DOM.forecastContainer.replaceChildren(cards || buildDailyCards(dailyData, hourlyAqiData));
+    }
+
+    function completeDailyAir(daily, hourly) {
+        if (!hourly) return;
+        const airByDay = groupDailyAirQuality(hourly);
+        for (const card of DOM.forecastContainer.children) {
+            const air = airByDay.get(card.dataset.dateStr);
+            if (!air?.count) continue;
+            const cell = card.querySelector('.air-quality');
+            // 텍스트 전용 대체 경로처럼 카드 구조가 없는 경우에도 원래 출력을 보존합니다.
+            if (!cell) return renderDailyForecasts(daily, hourly);
+            setSafeHTML(cell, dailyAirContent(air));
+        }
+    }
+
+    // 실제 누름 이후에만 무거운 카드 구성을 앞당깁니다. 클릭 시 원문과 유효기간을 재검사합니다.
+    let preparedForecast = null;
+    function prepareCachedCards() {
+        if (preparedForecast || frame?.dataset.weatherPending !== '1' || LAT === null || LON === null) return;
+        try {
+            const now = Date.now();
+            const weather = readFreshWeatherCache(CONFIG.WEATHER_DETAIL_CACHE_KEY, now, isWeatherCachePayloadValid, null, true);
+            if (!weather) return;
+            const air = readFreshWeatherCache(CONFIG.AIR_QUALITY_CACHE_KEY, now, isAirQualityCachePayloadValid, null, true);
+            const cards = buildDailyCards(weather.data.daily, air?.data.hourly);
+            preparedForecast = { weather, air, cards };
+        } catch { /* 저장소가 차단되거나 자료가 바뀌면 정상 로드 경로로 진행합니다. */ }
+    }
 
     function getTwoWeekTrendAssessment(dailyData, index) {
         const code = toFiniteNumber(dailyData?.weather_code?.[index]);
@@ -2438,7 +2551,7 @@
     function createTwoWeekTrendCardHTML(dailyData, index) {
         const dateObj = new Date(`${dailyData.time[index]}T00:00:00Z`);
         const weekday = dateObj.toLocaleDateString('ko-KR', { timeZone: 'UTC', weekday: 'short' });
-        const monthDay = dateObj.toLocaleDateString('ko-KR', { timeZone: 'UTC', month: 'short', day: 'numeric' });
+        const monthDay = formatForecastDay(dateObj);
         const weatherDetails = getWeatherDetails(dailyData.weather_code?.[index], true);
         const assessment = getTwoWeekTrendAssessment(dailyData, index);
         const minTemp = formatWithUnit(dailyData.temperature_2m_min?.[index], 0, '°');
@@ -2485,6 +2598,15 @@
         return `<div class="hourly-item"><span class="time">${escapeHTML(time)}</span><span class="icon">${escapeHTML(weatherDetails.icon)}</span><span class="temp">${escapeHTML(temp)}</span><span class="precip">${escapeHTML(precipProb)}</span><span class="desc">${escapeHTML(weatherDetails.description)}</span></div>`;
     }
     
+    function closeHourlyModal() {
+        DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS);
+        // 열 때마다 새로 만드는 차트와 예보 행을 닫힌 동안 유지하지 않습니다.
+        // 테마 변경과 Chart.js의 크기 감시에서도 더 이상 이 차트를 갱신하지 않습니다.
+        _appState.hourlyTempChartInstance?.destroy();
+        _appState.hourlyTempChartInstance = null;
+        DOM.hourlyForecastList.replaceChildren();
+    }
+
     function renderHourlyDataInModal(dateStr, dayName, monthDay) { 
         const hourlyFullData = _appState.hourlyFullData;
         if (!Array.isArray(hourlyFullData?.time)) {
@@ -2518,7 +2640,7 @@
         );
 
         const chartColors = getChartColors();
-        const baseOptions = getBaseChartOptions();
+        const baseOptions = getBaseChartOptions(chartColors);
         const ctx = DOM.hourlyTempChartCanvas.getContext('2d');
 
         if (_appState.hourlyTempChartInstance) _appState.hourlyTempChartInstance.destroy();
@@ -2642,7 +2764,7 @@
         }
     }
 
-    async function fetchWeatherData(bypassCache = false) {
+    async function fetchWeatherData(bypassCache = false, signal) {
         const currentP = "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m";
         const dailyP = "weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,precipitation_sum,rain_sum,showers_sum,snowfall_sum,precipitation_hours,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,uv_index_max";
         const hourlyP = "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,precipitation,rain,showers,snowfall,weather_code,is_day,cloud_cover,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,uv_index";
@@ -2660,7 +2782,7 @@
         });
         const url = `${CONFIG.API_BASE_URL}?${params.toString()}`;
         try {
-            const { response, data: responseData } = await fetchJsonWithTimeout(url, bypassCache ? { cache: 'no-store' } : {});
+            const { response, data: responseData } = await fetchJsonWithTimeout(url, bypassCache ? { signal, cache: 'no-store' } : { signal });
             if (!response.ok) {
                 const errorData = responseData || { message: response.statusText, reason: "Unknown error" };
                 throw new Error(`HTTP ${response.status}: ${errorData.reason || errorData.message}`);
@@ -2671,12 +2793,12 @@
             }
             return { data, url };
         } catch (error) {
-            console.error('Error fetching weather data:', error);
+            if (!signal?.aborted) console.error('Error fetching weather data:', error);
             throw { originalError: error, failedUrl: url };
         }
     }
     
-    async function fetchAirQualityData(bypassCache = false) {
+    async function fetchAirQualityData(bypassCache = false, signal) {
         const params = new URLSearchParams({
             latitude: String(LAT),
             longitude: String(LON),
@@ -2688,7 +2810,7 @@
         });
         const url = `${CONFIG.AIR_QUALITY_API_BASE_URL}?${params.toString()}`;
         try {
-            const { response, data } = await fetchJsonWithTimeout(url, bypassCache ? { cache: 'no-store' } : {});
+            const { response, data } = await fetchJsonWithTimeout(url, bypassCache ? { signal, cache: 'no-store' } : { signal });
             if (!response.ok) {
                 const errorData = data || { message: response.statusText, reason: "Unknown error" };
                 throw new Error(`HTTP ${response.status}: ${errorData.reason || errorData.message}`);
@@ -2698,15 +2820,115 @@
             }
             return { data, url };
         } catch(error) {
-            console.error('Error fetching air quality data:', error);
+            if (!signal?.aborted) console.error('Error fetching air quality data:', error);
             throw { originalError: error, failedUrl: url };
         }
     }
 
-    function processAndDisplayAllData(weatherData, aqiData, timestamp) {
+    // 첫 상세 응답 전까지 같은 좌표의 유효한 위젯 값만 기존 로딩 영역에 표시합니다.
+    // 상세 예보, 브리핑, 대기질 계산이나 갱신 시각에는 사용하지 않습니다.
+    const dashboardCacheKey = 'weather_cache_v1';
+    function showDashboardPreview() {
+        const preview = DOM.dashboardPreview;
+        if (!preview) return;
+        preview.hidden = true;
+        try {
+            const cached = JSON.parse(localStorage.getItem(dashboardCacheKey) || 'null');
+            if (!cached || toFiniteNumber(cached.lat) !== LAT || toFiniteNumber(cached.lon) !== LON) return;
+            const timestamp = toFiniteNumber(cached.timestamp);
+            const now = Date.now();
+            if (timestamp === null || timestamp <= 0 || timestamp > now || now - timestamp >= 3600000
+                || new Date(timestamp).toDateString() !== new Date(now).toDateString()) return;
+            const temperature = toFiniteNumber(cached.data?.temp);
+            const weather = cached.data?.weather;
+            if (temperature === null || typeof weather?.icon !== 'string' || !weather.icon.trim()
+                || typeof weather.text !== 'string' || !weather.text.trim()) return;
+            preview.querySelector('.icon').textContent = weather.icon;
+            preview.querySelector('.temp').textContent = Math.round(temperature) + '°C';
+            preview.querySelector('.desc').textContent = weather.text;
+            preview.hidden = false;
+        } catch { /* 캐시를 읽을 수 없으면 기본 자리 표시자를 유지합니다. */ }
+    }
+
+    function onDashboardWeatherUpdate(event) {
+        if (event.key === dashboardCacheKey || event.key === null) showDashboardPreview();
+    }
+
+    function stopDashboardPreview() {
+        window.removeEventListener('storage', onDashboardWeatherUpdate);
+        if (DOM.dashboardPreview) DOM.dashboardPreview.hidden = true;
+    }
+
+    function renderPrimaryWeather(data) {
+        const current = data.current_weather || data.current;
+        renderCurrentWeather(current, data.hourly, data.timezone_abbreviation || data.timezone);
+        renderDetailedObservations(current, data.hourly);
+    }
+
+    // 대기질이 늦을 때 검증된 현재 날씨와 관측값만 먼저 표시합니다.
+    // 실제 카드와 기존 자리 표시자를 잠시 옮겨 중복 ID·별도 사본 없이 같은 화면을 사용합니다.
+    function previewCurrentWeather(data) {
+        const slot = DOM.loadingSkeleton.querySelector('.skeleton-current-weather-section');
+        const airSlot = slot?.querySelector('.skeleton-aqi-section');
+        const panel = DOM.aqiSection?.parentElement;
+        const grid = panel?.parentElement;
+        if (!slot || !airSlot || !grid || !DOM.appContainer.contains(panel)) return null;
+        renderPrimaryWeather(normalizeForecastData(data));
+        stopDashboardPreview();
+        slot.replaceWith(panel);
+        panel.appendChild(airSlot);
+        return () => {
+            slot.appendChild(airSlot);
+            panel.replaceWith(slot);
+            grid.prepend(panel);
+        };
+    }
+
+    // 먼저 도착한 쪽을 표시하되, 미확정 대기질로 브리핑·옷차림을 계산하지 않습니다.
+    function previewAirQuality(data) {
+        const slot = DOM.loadingSkeleton.querySelector('.skeleton-aqi-section');
+        const section = DOM.aqiSection;
+        const panel = section?.parentElement;
+        if (!slot || !panel || !DOM.appContainer.contains(panel)) return null;
+        renderAirQuality(data, null);
+        slot.replaceWith(section);
+        return () => {
+            section.replaceWith(slot);
+            panel.appendChild(section);
+            section.style.display = 'none';
+        };
+    }
+
+    function renderForecastPanels(weatherData, aqiData, cards) {
+        _appState.hourlyFullData = weatherData.hourly;
+        renderNext24Hours(weatherData.current_weather || weatherData.current, weatherData.hourly);
+        renderDailyForecasts(weatherData.daily, aqiData?.hourly, cards);
+        // 숨긴 상태에서 차트가 0 크기로 만들어져 다시 그려지는 일을 방지합니다.
+        DOM.forecastSections.style.display = 'block';
+        renderWeeklyTempChart(weatherData.daily);
+    }
+
+    function previewForecastPanels(data, cards) {
+        DOM.forecastSkeleton.dataset.waitingAir = '1';
+        DOM.forecastSections.dataset.waitingAir = '1';
+        renderForecastPanels(data, null, cards);
+    }
+
+    function discardForecastPanels() {
+        if (!DOM.forecastSections.dataset.waitingAir) return;
+        if (_appState.hourlyTempChartInstance) closeHourlyModal();
+        _appState.weeklyTempChartInstance?.destroy();
+        _appState.weeklyTempChartInstance = null;
+        _appState.hourlyFullData = null;
+        DOM.forecastContainer.replaceChildren();
+        DOM.next24HoursList.replaceChildren();
+        DOM.forecastTrendNotice.style.display = 'none';
+        renderSkeleton(true);
+    }
+
+    function processAndDisplayAllData(weatherData, aqiData, timestamp, primaryReady = false, cards = null) {
         weatherData = normalizeForecastData(weatherData);
         const current = weatherData.current_weather || weatherData.current;
-        _appState.hourlyFullData = weatherData.hourly;
         _appState.airQualityFullData = aqiData ? aqiData.hourly : null;
         _appState.latestWeatherCurrentTime = current?.time || weatherData.current?.time || null;
         DOM.mainTitle.textContent = `오늘과 주간 날씨`;
@@ -2714,25 +2936,28 @@
             DOM.subTitle.textContent = '';
             DOM.subTitle.style.display = 'none';
         }
-        renderCurrentWeather(current, weatherData.hourly, weatherData.timezone_abbreviation || weatherData.timezone);
-        renderDetailedObservations(current, weatherData.hourly);
+        if (!primaryReady) renderPrimaryWeather(weatherData);
         renderAirQuality(aqiData, weatherData.daily);
         renderWeatherBriefing(current, weatherData.hourly, weatherData.daily, aqiData);
         renderOutfitFeature(current, weatherData.hourly, weatherData.daily, aqiData, weatherData.timezone);
-        renderNext24Hours(current, weatherData.hourly);
-        renderWeeklyTempChart(weatherData.daily);
-        renderDailyForecasts(weatherData.daily, aqiData ? aqiData.hourly : null);
+        if (DOM.forecastSections.dataset.waitingAir) {
+            completeDailyAir(weatherData.daily, aqiData?.hourly);
+        } else {
+            renderForecastPanels(weatherData, aqiData, cards);
+        }
         const currentWeatherDetails = getWeatherDetails(current?.weathercode ?? current?.weather_code, current?.is_day === 1);
         startWeatherEffect(currentWeatherDetails.effect);
         const updateTime = new Date(timestamp);
         DOM.lastUpdated.textContent = `마지막 업데이트: ${updateTime.toLocaleDateString('ko-KR')} ${updateTime.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit'})}`;
-        if (!globalRefreshPending) monthlyWeather?.sync(weatherData.timezone);
+        if (!globalRefreshPending) monthlyWeather?.sync(weatherData.timezone, !weatherRefreshState.sourceTimestamp);
     }
 
     // 상세 날씨 화면이 다시 보일 때 visibilitychange가 연속 발생하면 여러 요청이
     // 동시에 진행될 수 있습니다. 먼저 시작한 요청이 더 늦게 끝났다는 이유로 최신
     // 화면·캐시를 과거 응답으로 덮어쓰지 못하도록 요청 세대를 추적합니다.
     let weatherLoadRequestVersion = 0;
+    let weatherRequests = null;
+    let weatherPageClosed = false;
     const weatherRefreshState = {
         timezone: null, forecastDate: null, sourceTimestamp: null, aqiMissing: false,
         lastAttempt: 0, lastAttemptDate: null, pending: null
@@ -2750,6 +2975,7 @@
     }
 
     function refreshWeatherIfNeeded(force = false, bypassCache = false) {
+        if (weatherPageClosed) return Promise.resolve();
         if (LAT === null || LON === null) return force ? loadWeatherData() : Promise.resolve();
         if (weatherRefreshState.pending) return bypassCache
             ? weatherRefreshState.pending.then(() => refreshWeatherIfNeeded(force, true))
@@ -2787,23 +3013,27 @@
             }
             return;
         }
+        const prepared = preparedForecast;
+        preparedForecast = null;
         let cachedWeather = null; let cachedAqi = null; const now = Date.now();
         try {
             if (!bypassCache) {
-                cachedWeather = readFreshWeatherCache(CONFIG.WEATHER_DETAIL_CACHE_KEY, now, isWeatherCachePayloadValid);
-                cachedAqi = readFreshWeatherCache(CONFIG.AIR_QUALITY_CACHE_KEY, now, isAirQualityCachePayloadValid);
+                cachedWeather = readFreshWeatherCache(CONFIG.WEATHER_DETAIL_CACHE_KEY, now, isWeatherCachePayloadValid, prepared?.weather);
+                cachedAqi = readFreshWeatherCache(CONFIG.AIR_QUALITY_CACHE_KEY, now, isAirQualityCachePayloadValid, prepared?.air);
             }
         } catch (e) {
             console.warn("캐시를 읽는 중 오류 발생:", e);
             clearWeatherCaches();
         }
+        let cards = prepared && cachedWeather === prepared.weather && cachedAqi === prepared.air ? prepared.cards : null;
         if (cachedWeather && cachedAqi) {
             try {
                 if (!isLatestRequest()) return;
                 processAndDisplayAllData(
                     cachedWeather.data,
                     cachedAqi.data,
-                    getOldestWeatherSourceTimestamp(cachedWeather.timestamp, cachedAqi.timestamp)
+                    getOldestWeatherSourceTimestamp(cachedWeather.timestamp, cachedAqi.timestamp),
+                    false, cards
                 );
                 rememberWeatherDisplay(cachedWeather.data, cachedAqi.data,
                     getOldestWeatherSourceTimestamp(cachedWeather.timestamp, cachedAqi.timestamp));
@@ -2815,24 +3045,67 @@
                 console.warn('캐시된 날씨 화면 구성에 실패해 데이터를 새로 갱신합니다.', error);
                 cachedWeather = null;
                 cachedAqi = null;
+                cards = null;
                 clearWeatherCaches();
             }
         }
         if (!isLatestRequest()) return;
         if (!weatherRefreshState.sourceTimestamp) renderSkeleton(true);
-        const weatherPromise = cachedWeather ? Promise.resolve({data: cachedWeather.data}) : fetchWeatherData(bypassCache);
-        const aqiPromise = cachedAqi ? Promise.resolve({data: cachedAqi.data}) : fetchAirQualityData(bypassCache);
+        const controller = new AbortController();
+        weatherRequests = controller;
+        const weatherPromise = cachedWeather ? Promise.resolve({data: cachedWeather.data}) : fetchWeatherData(bypassCache, controller.signal);
+        const aqiPromise = cachedAqi ? Promise.resolve({data: cachedAqi.data}) : fetchAirQualityData(bypassCache, controller.signal);
+        let restorePanel = null, primaryReady = false;
+        if (!weatherRefreshState.sourceTimestamp && !cachedWeather && !bypassCache) {
+            showDashboardPreview();
+            // 새 탭을 열자마자 눌러 아직 위젯 요청이 끝나지 않은 경우도 받습니다.
+            if (window.parent !== window) window.addEventListener('storage', onDashboardWeatherUpdate);
+        }
         try {
-            const [weatherResult, aqiResult] = await Promise.allSettled([weatherPromise, aqiPromise]);
+            // 모든 실패 핸들러를 즉시 연결합니다. 수동 새로고침 중에는 기존 완성 화면을 유지합니다.
+            const results = Promise.allSettled([weatherPromise, aqiPromise]);
+            if (!weatherRefreshState.sourceTimestamp && !bypassCache) {
+                let weatherDone = false, airDone = false;
+                const markWeather = () => { weatherDone = true; };
+                const markAir = () => { airDone = true; };
+                weatherPromise.then(markWeather, markWeather);
+                aqiPromise.then(markAir, markAir);
+                // 첫 응답을 기다리는 동안 다른 요청은 이미 실행됩니다. 동시에 끝나면 최종 화면만 그립니다.
+                const first = await Promise.race([weatherPromise, aqiPromise]).catch(() => null);
+                // 기본 예보 자체가 실패한 경우 함께 표시할 수 없는 대기질을 기다리지 않습니다.
+                if (!first && weatherDone && !airDone) controller.abort();
+                if (first && isLatestRequest() && isWeatherCacheForLocalToday(first.data, Date.now())) {
+                    if (!airDone && weatherDone) {
+                        if (!globalRefreshPending) monthlyWeather?.sync(first.data.timezone, true);
+                        try {
+                            restorePanel = previewCurrentWeather(first.data);
+                            primaryReady = Boolean(restorePanel);
+                            previewForecastPanels(first.data, cards);
+                        } catch (error) {
+                            discardForecastPanels();
+                            console.warn('예보를 전체 날씨와 함께 표시합니다.', error);
+                        }
+                    } else if (!weatherDone && airDone) {
+                        try { restorePanel = previewAirQuality(first.data); }
+                        catch (error) { console.warn('대기질을 전체 날씨와 함께 표시합니다.', error); }
+                    }
+                }
+            }
+            const [weatherResult, aqiResult] = await results;
+            restorePanel?.();
+            restorePanel = null;
             if (!isLatestRequest()) return;
             const weatherData = weatherResult.status === 'fulfilled' ? weatherResult.value.data : null;
             const fetchTimestamp = Date.now();
             const aqiData = aqiResult.status === 'fulfilled' && isWeatherCacheForLocalToday(aqiResult.value.data, fetchTimestamp)
                 ? aqiResult.value.data : null;
             if (!weatherData || !isWeatherCacheForLocalToday(weatherData, fetchTimestamp)) {
+                // 두 요청 사이에 현지 날짜가 바뀌었다면 전날의 미리 표시한 값을 남기지 않습니다.
+                discardForecastPanels();
+                if (primaryReady) renderCurrentWeather(null);
                 const errorInfo = weatherResult.reason;
                 renderRefreshError(errorInfo?.originalError?.message || '현재 날짜의 날씨 정보 로드 실패', errorInfo?.failedUrl);
-                if (!globalRefreshPending) monthlyWeather?.sync();
+                if (!globalRefreshPending) monthlyWeather?.sync(undefined, !weatherRefreshState.sourceTimestamp);
                 return;
             }
             const weatherSourceTimestamp = cachedWeather?.timestamp ?? fetchTimestamp;
@@ -2842,7 +3115,8 @@
             processAndDisplayAllData(
                 weatherData,
                 aqiData,
-                getOldestWeatherSourceTimestamp(weatherSourceTimestamp, aqiSourceTimestamp)
+                getOldestWeatherSourceTimestamp(weatherSourceTimestamp, aqiSourceTimestamp),
+                primaryReady
             );
             rememberWeatherDisplay(weatherData, aqiData, getOldestWeatherSourceTimestamp(weatherSourceTimestamp, aqiSourceTimestamp));
             clearError();
@@ -2852,9 +3126,12 @@
             if (!isLatestRequest()) return;
             console.error('날씨 화면 구성 중 오류:', error);
             renderRefreshError('날씨 화면 구성 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
-            if (!globalRefreshPending) monthlyWeather?.sync();
+            if (!globalRefreshPending) monthlyWeather?.sync(undefined, !weatherRefreshState.sourceTimestamp);
         } finally {
+            restorePanel?.();
+            if (weatherRequests === controller) weatherRequests = null;
             if (isLatestRequest()) renderSkeleton(false);
+            else discardForecastPanels();
         }
     }
     
@@ -3591,7 +3868,7 @@
         let zone = '', dateFormatter = null, today = '', selected = '', year = 0, month = 0;
         let metric = 'mean', current = {}, prior = {}, recent = {};
         let controller = null, lastLoad = 0, hadErrors = false;
-        let forecastRecord = null;
+        let forecastRecord = null, provideZone = null;
 
         root.hidden = false;
         el('location').textContent = `설정 위치 ${coordinates}`;
@@ -3809,6 +4086,8 @@
             const active = new AbortController();
             const { signal } = active;
             controller = active;
+            provideZone = null;
+            let calendarFrame = null;
             current = {};
             prior = {};
             hadErrors = false;
@@ -3818,22 +4097,49 @@
                 const forecast = requestPeriod(null, signal, bypassCache);
                 // 기본 예보를 가져오지 못한 경우에도 달력 응답/캐시의 현지 시간대로 시작합니다.
                 if (!dateFormatter) {
-                    const first = await forecast;
+                    const zoneAvailable = new Promise(resolve => { provideZone = resolve; });
+                    const first = await Promise.race([forecast, zoneAvailable]);
                     if (signal.aborted) return;
-                    setZone(first.zone);
+                    if (!dateFormatter) setZone(first.zone);
+                    // 달력이 먼저 실패해도 기본 예보가 진행 중이면 같은 요청을 다시 보내지 않습니다.
+                    if (!dateFormatter && !bypassCache && weatherRefreshState.pending) {
+                        await Promise.race([zoneAvailable, weatherRefreshState.pending]);
+                        if (signal.aborted) return;
+                    }
+                    provideZone = null;
                     if (!dateFormatter) throw new Error('설정 위치의 현지 시간대를 확인할 수 없습니다.');
                 }
                 updateToday();
                 updateSelectors();
-                render();
                 const cutoff = shift(today, -7);
-                const [latest, thisMonth, lastYear] = await Promise.all([
+                const requests = [
                     forecast, archiveMonth(year, month, cutoff, signal, bypassCache), archiveMonth(year - 1, month, cutoff, signal, bypassCache)
-                ]);
+                ];
+                // 동시에 준비된 자료는 한 번만 그립니다. 늦은 응답이 있어도 준비된 날짜는 먼저 표시합니다.
+                const parts = [];
+                function applyRows() {
+                    recent = parts[0]?.rows || {};
+                    current = rowsForMonth(year, month, parts[1]?.rows || {}, cutoff);
+                    prior = rowsForMonth(year - 1, month, parts[2]?.rows || {}, cutoff);
+                }
+                function scheduleCalendar() {
+                    if (calendarFrame !== null || signal.aborted) return;
+                    calendarFrame = requestAnimationFrame(() => {
+                        calendarFrame = null;
+                        if (controller !== active || signal.aborted) return;
+                        applyRows();
+                        render();
+                    });
+                }
+                scheduleCalendar();
+                const [latest, thisMonth, lastYear] = await Promise.all(requests.map(async (request, index) => {
+                    const result = await request;
+                    parts[index] = result;
+                    if (result.rows && Object.keys(result.rows).length) scheduleCalendar();
+                    return result;
+                }));
                 if (signal.aborted) return;
-                recent = latest.rows;
-                current = rowsForMonth(year, month, thisMonth.rows, cutoff);
-                prior = rowsForMonth(year - 1, month, lastYear.rows, cutoff);
+                applyRows();
                 const results = [latest, thisMonth, lastYear];
                 const warnings = results.map(result => result.warning).filter(Boolean);
                 hadErrors = warnings.length > 0;
@@ -3845,18 +4151,28 @@
                 hadErrors = true;
                 showStatus(`${error.message} ‘오늘’을 눌러 다시 시도해 주세요.`, true);
             } finally {
+                if (calendarFrame !== null) cancelAnimationFrame(calendarFrame);
                 if (controller === active) {
+                    provideZone = null;
                     controller = null;
-                    lastLoad = Date.now();
-                    if (today) render();
-                    el('csv').disabled = !Object.keys(current).length && !Object.keys(prior).length;
+                    if (!signal.aborted) {
+                        lastLoad = Date.now();
+                        if (today) render();
+                        el('csv').disabled = !Object.keys(current).length && !Object.keys(prior).length;
+                    }
                 }
             }
         }
 
-        function sync(hint) {
+        function sync(hint, initial = false) {
             const zoneChanged = setZone(hint || zone || readRecord(locationPrefix + 'forecast')?.zone);
+            if (zoneChanged && provideZone) {
+                provideZone({ zone });
+                provideZone = null;
+                return;
+            }
             const newDay = dateFormatter && today !== localDate();
+            if (initial && !zoneChanged && lastLoad && !newDay) return;
             const now = Date.now();
             if (zoneChanged || (!controller && (!lastLoad || newDay || hadErrors || now < lastLoad || now - lastLoad >= forecastLifetime))) {
                 void loadMonth();
@@ -4185,13 +4501,21 @@
     }
 
 
-    function initializeDetailedForecast() {
-     const host=document.getElementById('detailedForecast');
+    // 문서당 한 번만 사용하는 템플릿입니다. 같은 트리를 복제해 두지 않습니다.
+    function mountForecastTemplate(host) {
      const template=document.getElementById('detailedForecastTemplate');
      if(!host||!template||LAT===null||LON===null){if(host)host.hidden=true;return null}
-     const root=host.attachShadow({mode:'open'});
-     root.append(template.content.cloneNode(true));
      host.dataset.theme=document.documentElement.dataset.theme==='dark'?'dark':'light';
+     if(host.shadowRoot)return host.shadowRoot;
+     const root=host.attachShadow({mode:'open'});
+     root.append(template.content);
+     return root;
+    }
+
+    function initializeDetailedForecast() {
+     const host=document.getElementById('detailedForecast');
+     const root=mountForecastTemplate(host);
+     if(!root)return null;
      const $=id=>root.getElementById(id);
      const coords={latitude:LAT,longitude:LON};
      let zone='UTC';
@@ -4369,6 +4693,20 @@
       }
       return best;
      }
+     // 전송 시각·처리 시간 등 메타데이터가 달라도 예보 열이 같으면 표와 그래프를 재생성하지 않습니다.
+     function sameForecast(previous,next){
+      function sameColumns(a,b,fields){
+       for(const key of ['time',...fields]){
+        const x=a[key],y=b[key];
+        if(x===y)continue;
+        if(!Array.isArray(x)||!Array.isArray(y)||x.length!==y.length)return false;
+        for(let i=0;i<x.length;i++)if(!Object.is(x[i],y[i]))return false;
+       }
+       return true;
+      }
+      return previous.timezone===next.timezone&&sameColumns(previous.daily,next.daily,DAILY)
+       &&sameColumns(previous.hourly,next.hourly,HOURLY);
+     }
      function applyData(data,at){
       validate(data);
       if(typeof data.timezone!=='string'||!data.timezone)throw Error('설정 위치의 현지 시간대가 없습니다.');
@@ -4393,22 +4731,44 @@
       const reset=!state.days.includes(state.date);
       if(reset)state.date=state.days[0];if(state.date===state.days.at(-1))state.span=1;
       renderDaily();renderDetails({reset});requestAnimationFrame(updateDailyScroll);
+      lastMarkedHour=nowLocal().slice(0,13);
      }
-     let pending=null,lastAttempt=0;
+     const forecastInterval=30*60*1000;
+     let pending=null,lastAttempt=0,detailController=null;
+     let firstLoad=true,previewed=false;
+     function previewIfPending(){
+      // 내장 화면도 첫 프레임 예약 없이 저장 예보를 바로 반영합니다.
+      if(!firstLoad||!pending||state.data||document.hidden||weatherPageClosed)return;
+      try{
+       const c=JSON.parse(localStorage.getItem(CACHE)||'null'),now=Date.now();
+       if(!c||c.lat!==LAT||c.lon!==LON||!finite(c.at)||c.at<=0||c.at>now||now-c.at>=forecastInterval||!c.data)return;
+       const today=getWeatherLocalDate(now,c.data.timezone);
+       if(!today||today!==getWeatherLocalDate(c.at,c.data.timezone))return;
+       applyData(c.data,c.at);
+       previewed=true;
+      }catch{ /* 저장 자료를 읽지 못해도 진행 중인 요청을 유지합니다. */ }
+     }
      function load(){
       if(pending)return pending;
       lastAttempt=Date.now();
-      pending=runLoad().finally(()=>{pending=null});
+      if(weatherPageClosed)return Promise.resolve();
+      pending=runLoad().finally(()=>{pending=null;firstLoad=false;previewed=false});
+      previewIfPending();
       return pending;
      }
      async function runLoad(){
        state.busy=true;$('retry').disabled=true;showStatus('','예보 업데이트 중…');
        const ctrl=new AbortController(),timer=setTimeout(()=>ctrl.abort(),15000);
+       detailController=ctrl;
        try{
         const r=await fetch(buildURL(),{signal:ctrl.signal,cache:'no-store'});if(!r.ok)throw Error('HTTP '+r.status);
-        // 네트워크와 저장 예보 모두 applyData의 첫 단계에서 같은 검사를 거칩니다.
         const data=await r.json(),at=Date.now();
-        applyData(data,at);
+        if(weatherPageClosed)return;
+        // 검증한 저장 예보와 같은 경우에만 중복 렌더링을 생략합니다.
+        if(previewed&&state.data&&state.days[0]===todayLocal()&&lastMarkedHour===nowLocal().slice(0,13)
+            &&!data?.error&&data?.hourly&&data?.daily&&sameForecast(state.data,data)){
+         state.fetchedAt=at;
+        }else applyData(data,at);
         try{
          let old=null;
          try { old=JSON.parse(localStorage.getItem(CACHE)||'null'); }
@@ -4418,12 +4778,20 @@
         }catch{}
         showStatus('ok','업데이트 '+stamp(at)+' (현지 시각)');notice('');
        }catch(err){
+        if(weatherPageClosed)return;
         console.warn('Open-Meteo 예보 요청 실패',err);
         if(state.data&&state.days[0]<todayLocal()){try{applyData(state.data,state.fetchedAt)}catch{state.data=null}}
-        if(!state.data){try{const c=JSON.parse(localStorage.getItem(CACHE)||'null');if(c&&c.lat===LAT&&c.lon===LON&&finite(c.at)&&c.at>0&&c.at<=Date.now()&&c.data){applyData(c.data,c.at)}}catch{}}
+        // 미리 표시한 후 다른 탭이 더 최근 자료를 저장했을 수 있습니다.
+        if(!state.data||previewed){
+         try{
+          const c=JSON.parse(localStorage.getItem(CACHE)||'null');
+          if(c&&c.lat===LAT&&c.lon===LON&&finite(c.at)&&c.at>0&&c.at<=Date.now()
+              &&c.data&&(!state.data||c.at>state.fetchedAt))applyData(c.data,c.at);
+         }catch{}
+        }
         if(state.data&&state.days.length){showStatus('warn','저장 예보 · '+stamp(state.fetchedAt)+' (현지 시각)');notice('최신 예보를 불러오지 못했습니다. 마지막으로 받은 예보를 표시합니다. 표시된 업데이트 시각을 확인해 주세요.');}
         else{state.data=null;state.days=[];state.date=null;state.availableHours=[];hoverColumns=null;hideReadingBar();$('timeNavigator').hidden=true;$('daily').innerHTML='<div class="empty"><b>날씨 데이터를 불러올 수 없습니다.</b><span>인터넷 연결을 확인한 후 새로고침해 주세요.</span></div>';$('details').innerHTML='<div class="empty"><b>표시할 시간별 예보가 없습니다.</b><span>Open-Meteo 연결이 필요합니다.</span></div>';$('inspect').classList.add('hidden');showStatus('error','예보 연결 실패');notice('Open-Meteo에 연결하지 못했습니다. 브라우저의 네트워크 연결 또는 차단 설정을 확인해 주세요.');}
-       }finally{clearTimeout(timer);state.busy=false;$('retry').disabled=false;updateControls()}
+       }finally{clearTimeout(timer);detailController=null;state.busy=false;$('retry').disabled=false;updateControls()}
      }
      function renderDaily(){
        const today=todayLocal();
@@ -4768,15 +5136,30 @@
        '습도 '+percent(h.relative_humidity_2m)+' · 풍향 '+windName(h.wind_direction_10m)+' · 풍속 '+format(h.wind_speed_10m,1,' m/s')
       ].join(String.fromCharCode(10));
      }
+     function setColumnSelection(time,selected){
+      for(const {node} of hoverColumns.get(time)){
+       if(node.hasAttribute('data-column-time'))node.classList.toggle('is-selected',selected);
+       else node.setAttribute('aria-pressed',String(selected));
+      }
+     }
      function selectedHour(h){
-      if(!h)return;state.inspected=h.t;
+      if(!h)return;
+      const previous=state.inspected;
+      state.inspected=h.t;
       const rain=precipitationWindow(h);
       $('inspect').classList.remove('hidden');
       $('inspect').innerHTML='<div class="inspect-date"><span class="caption">선택 시각</span><strong><span class="inspect-time">'+String(h.hour).padStart(2,'0')+':00</span></strong><div class="inspect-date-context"><span class="inspect-day">'+niceDate(dateOf(h.t))+' ('+weekday(dateOf(h.t))+')</span><span class="inspect-weather">'+icon(h.weather_code,h.is_day===null?h.hour>=6&&h.hour<18:h.is_day===1)+'<span>'+esc(wxName(h.weather_code))+'</span></span></div></div><div class="inspect-temp"><span class="caption">기온</span><strong class="low">'+measure(h.temperature_2m,1,'°C')+'</strong>'+temperatureComparison(h)+'</div><div class="inspect-feels"><span class="caption">체감온도</span><strong>'+measure(h.apparent_temperature,1,'°C')+'</strong></div><div class="inspect-rain'+(rain.value>0?' rain-present':'')+'"><span class="caption" title="'+esc(rainTooltip(rain))+'">'+(rain.hours===3?'3시간 누적 강수량':'1시간 강수량')+'</span><strong>'+measure(rain.value,1,'mm')+'</strong><span class="inspect-prob" title="'+esc(probTooltip(rain))+'">'+(rain.hours===3?'3시간 최대 강수확률':'강수확률')+' <b>'+percent(rain.probability)+'</b></span></div><div><span class="caption">습도</span><strong>'+measure(h.relative_humidity_2m,0,'%')+'</strong></div><div class="inspect-wind'+(finite(h.wind_speed_10m)&&h.wind_speed_10m>=9?' wind-strong':'')+'"><span class="caption">풍속 · 풍향</span><strong>'+measure(h.wind_speed_10m,1,'m/s')+'</strong><span class="inspect-prob">'+windName(h.wind_direction_10m)+(finite(h.wind_speed_10m)?' · '+windLevel(h.wind_speed_10m):'')+'</span></div>';
-      $('details').querySelectorAll('[data-hour]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.hour===h.t)));
-      $('details').querySelectorAll('[data-column-time]').forEach(c=>c.classList.toggle('is-selected',c.dataset.columnTime===h.t));
+      // 포인터로 이미 구성한 시각별 색인이 있으면 이전/새 시각의 모든 열만 바꿉니다.
+      // 새 표를 조립할 때와 포인터 사용 전에는 원래의 전체 동기화를 유지합니다.
+      const indexed=hoverColumns?.has(previous)&&hoverColumns.has(h.t);
+      if(indexed){
+       if(previous!==h.t){setColumnSelection(previous,false);setColumnSelection(h.t,true)}
+      }else{
+       $('details').querySelectorAll('[data-hour]').forEach(b=>b.setAttribute('aria-pressed',String(b.dataset.hour===h.t)));
+       $('details').querySelectorAll('[data-column-time]').forEach(c=>c.classList.toggle('is-selected',c.dataset.columnTime===h.t));
+      }
       resizeChart();
-      syncReadingSelection();
+      if(!indexed)syncReadingSelection();
       applyHoveredColumn(state.hovered,true);
      }
      function currentSample(hours,n=nowLocal()){
@@ -4997,7 +5380,7 @@
       if(hint.textContent!==label)hint.textContent=label;
      }
      $('dailyScroll').addEventListener('scroll',scheduleLayoutUpdate(updateDailyScroll),{passive:true});
-     for(const [id,dir] of [['earlierDays',-1],['laterDays',1]])$(id).addEventListener('click',()=>{const el=$('dailyScroll');el.scrollBy({left:dir*el.clientWidth*.7,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})});
+     for(const [id,dir] of [['earlierDays',-1],['laterDays',1]])$(id).addEventListener('click',()=>{const el=$('dailyScroll');el.scrollBy({left:dir*el.clientWidth*.7,behavior:'auto'})});
      // 시간 버튼은 가로 한 줄에 시각순으로 놓입니다. 경계 칸의 실제 좌표를 읽어
      // 소수점 배율에서도 중앙점이 보이는 처음과 끝을 찾습니다.
      const buttonsByTimeline=new WeakMap();
@@ -5032,7 +5415,7 @@
       const range=first?(first===last?dt(first)+' '+hm(first):dateOf(first)===dateOf(last)?dt(first)+' '+hm(first)+' ~ '+hm(last):dt(first)+' '+hm(first)+' ~ '+dt(last)+' '+hm(last)):'—';
       if($('visibleRange').textContent!==range)$('visibleRange').textContent=range;
      }
-     function scrollToHour(t,smooth=true){const tl=$('timeline'),b=[...$('details').querySelectorAll('[data-hour]')].find(x=>x.dataset.hour===t);if(!tl||!b)return;tl.scrollTo({left:tl.scrollLeft+b.getBoundingClientRect().left-tl.getBoundingClientRect().left-(smooth?tl.clientWidth/3:0),behavior:smooth&&!matchMedia('(prefers-reduced-motion: reduce)').matches?'smooth':'auto'})}
+     function scrollToHour(t,inset=true){const tl=$('timeline'),b=[...$('details').querySelectorAll('[data-hour]')].find(x=>x.dataset.hour===t);if(!tl||!b)return;tl.scrollTo({left:tl.scrollLeft+b.getBoundingClientRect().left-tl.getBoundingClientRect().left-(inset?tl.clientWidth/3:0),behavior:'auto'})}
      $('daily').addEventListener('click',e=>{const b=e.target.closest('button[data-date]');if(b)selectDate(b.dataset.date)});
      $('daily').addEventListener('keydown',e=>{if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return;const i=state.days.indexOf(state.date);if(i<0)return;e.preventDefault();const j=e.key==='Home'?0:e.key==='End'?state.days.length-1:Math.max(0,Math.min(state.days.length-1,i+(e.key==='ArrowRight'?1:-1)));selectDate(state.days[j]);$('daily').querySelector('[data-date="'+state.days[j]+'"]').focus({preventScroll:true})});
      $('details').addEventListener('click',e=>{
@@ -5047,7 +5430,7 @@
      $('next').addEventListener('click',()=>selectDate(state.days[state.days.indexOf(state.date)+1]));
      $('today').addEventListener('click',()=>selectDate(state.days[0]));
      $('nowScroll').addEventListener('click',()=>{const h=currentSample(state.availableHours);if(h){selectedHour(h);scrollToHour(h.t)}});
-     for(const [id,dir] of [['backScroll',-1],['forwardScroll',1]])$(id).addEventListener('click',()=>{const tl=$('timeline');if(tl)tl.scrollBy({left:dir*tl.clientWidth*.85,behavior:matchMedia('(prefers-reduced-motion: reduce)').matches?'auto':'smooth'})});
+     for(const [id,dir] of [['backScroll',-1],['forwardScroll',1]])$(id).addEventListener('click',()=>{const tl=$('timeline');if(tl)tl.scrollBy({left:dir*tl.clientWidth*.85,behavior:'auto'})});
      $('help').addEventListener('click',()=>$('guide').showModal());$('closeGuide').addEventListener('click',()=>$('guide').close());$('guide').addEventListener('click',e=>{if(e.target===$('guide')){const r=$('guide').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)$('guide').close()}});
      $('iconLegend').innerHTML=[[0,true],[0,false],[2,true],[3,true],[45,true],[63,true],[73,true],[81,true],[95,true]].map(([c,d])=>'<div>'+icon(c,d)+'<span>'+(!d?'맑음(밤)':wxName(c))+'</span></div>').join('');
      $('retry').addEventListener('click',load);
@@ -5151,15 +5534,18 @@
       const now=Date.now();
       // 시스템 시각이 뒤로 이동하면 미래 시각의 요청/캐시를 만료된 것으로 처리합니다.
       const retryDue=!lastAttempt||now<lastAttempt||now-lastAttempt>=5*60*1000;
-      const refreshDue=!state.fetchedAt||now<state.fetchedAt||now-state.fetchedAt>=30*60*1000||state.days[0]!==todayLocal();
+      const refreshDue=!state.fetchedAt||now<state.fetchedAt||now-state.fetchedAt>=forecastInterval||state.days[0]!==todayLocal();
       if(!pending&&retryDue&&refreshDue)void load();
      }
      let timer=null;
      function startTimer(){if(timer===null)timer=setInterval(tick,60*1000)}
      function stopTimer(){if(timer!==null)clearInterval(timer);timer=null}
-     document.addEventListener('visibilitychange',()=>{if(document.hidden)stopTimer();else{tick();startTimer()}});
-     window.addEventListener('pagehide',stopTimer);
-     window.addEventListener('pageshow',()=>{if(!document.hidden){tick();startTimer()}});
+     document.addEventListener('visibilitychange',()=>{if(document.hidden){stopTimer()}else{tick();startTimer();previewIfPending()}});
+     window.addEventListener('pagehide',event=>{
+      stopTimer();
+      if(event.persisted===false)detailController?.abort();
+     });
+     window.addEventListener('pageshow',()=>{if(!document.hidden){tick();startTimer();previewIfPending()}});
      window.addEventListener('online',()=>{if(!document.hidden)void load()});
      // The main app initially hides its container while loading. Measure once it becomes visible.
      if(typeof ResizeObserver==='function'){
@@ -5173,7 +5559,7 @@
       }).observe(host);
      }
      updateControls();void load();if(!document.hidden)startTimer();
-     return {refresh:load,setTheme:theme=>{host.dataset.theme=theme;resizeChart();renderDailyTemperatureGraph()}};
+     return {refresh:load,previewIfPending,setTheme:theme=>{host.dataset.theme=theme;resizeChart();renderDailyTemperatureGraph()}};
     }
 
     async function refreshAllWeather() {
@@ -5209,8 +5595,8 @@
             outfitPeriod = period;
             renderSelectedOutfit();
         });
-        DOM.closeModalButton.onclick = () => DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS);
-        window.onclick = event => { if (event.target === DOM.hourlyModal) DOM.hourlyModal.classList.remove(CONFIG.MODAL_ACTIVE_CLASS); };
+        DOM.closeModalButton.onclick = closeHourlyModal;
+        window.onclick = event => { if (event.target === DOM.hourlyModal) closeHourlyModal(); };
         window.addEventListener('resize', () => {
             if (document.hidden) return;
             if (setupWeatherEffectsCanvas() && _appState.weatherEffect.currentEffectType) {
@@ -5242,7 +5628,14 @@
                 startRefreshTimer();
             }
         });
-        window.addEventListener('pagehide', () => {
+        window.addEventListener('pagehide', event => {
+            // 단순 탭 전환과 뒤로/앞으로 캐시 보존 시에는 진행 중인 갱신을 중단하지 않습니다.
+            if (event.persisted === false) {
+                weatherPageClosed = true;
+                stopDashboardPreview();
+                weatherLoadRequestVersion++;
+                weatherRequests?.abort();
+            }
             stopRefreshTimer();
             pauseWeatherEffect();
         });
@@ -5279,9 +5672,30 @@
         void refreshWeatherIfNeeded(true);
         initializeWeatherComparison();
         detailedForecast = initializeDetailedForecast();
+        if (!weatherRefreshState.sourceTimestamp) monthlyWeather?.sync(undefined, true);
     }
 
-    const monthlyWeather = createMonthlyWeather();
-    initialize();
+    let monthlyWeather = null;
+    const frame = window.frameElement;
+    function openWeatherPage() {
+        // 취소되거나 다른 위치로 이동한 프레임은 이전 요청을 시작하지 않습니다.
+        if (frame?.id === 'weather-iframe' && (frame.dataset.weatherUrl || frame.src) !== window.location.href) return;
+        document.removeEventListener('mothnote-weather-press', prepareCachedCards);
+        monthlyWeather = createMonthlyWeather();
+        initialize();
+    }
+
+    if (frame?.id === 'weather-iframe' && frame.dataset.weatherPending) {
+        // 준비 중에는 서버 요청, 주기 타이머, 관찰자나 저장소 변경 없이 로컬 화면만 대기합니다.
+        document.documentElement.setAttribute('data-theme', THEME);
+        document.addEventListener('mothnote-weather-open', openWeatherPage, { once: true });
+        showDashboardPreview();
+        mountForecastTemplate(document.getElementById('detailedForecast'));
+        if (frame.dataset.weatherPending === 'hover') {
+            document.addEventListener('mothnote-weather-press', prepareCachedCards, { once: true });
+        } else prepareCachedCards();
+    } else {
+        openWeatherPage();
+    }
 
 })();
