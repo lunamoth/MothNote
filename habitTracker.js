@@ -1489,14 +1489,14 @@ document.addEventListener('DOMContentLoaded', () => {
 
             for (let d = new Date(startDate); d <= endDate; d.setDate(d.getDate() + 1)) {
                 const dateStr = this.getDateString(d);
-                habits.forEach(habit => {
-                    if (this.isHabitCountableOnDate(habit, d)) {
+                const targetDate = this.getNormalizedCountableDate(d);
+                for (const habit of habits) {
+                    if (targetDate && this.isNormalizedHabitDateWithinTrackingRange(habit, targetDate)
+                        && this.isHabitForDate(habit, targetDate)) {
                         totalPossible++;
-                        if (this.isHabitCompletedOn(habit, dateStr)) {
-                            totalCompleted++;
-                        }
+                        if (this.isHabitCompletedOn(habit, dateStr)) totalCompleted++;
                     }
-                });
+                }
             }
             const rate = totalPossible > 0 ? Math.round((totalCompleted / totalPossible) * 100) : 0;
             return { totalPossible, totalCompleted, rate };
@@ -2299,7 +2299,7 @@ document.addEventListener('DOMContentLoaded', () => {
             return targetDate >= createdDate
                 && targetDate <= today;
         },
-        isHabitCountableOnDate(habit, date) {
+        getNormalizedCountableDate(date) {
             // 반복문에서 같은 Date 객체의 일자가 바뀔 수 있으므로 시각 값을 키로 씁니다.
             // 이 객체는 읽기 전용이며 한 화면을 그리는 동안에만 공유합니다.
             const cache = this._renderCalculationCache?.countableDates;
@@ -2309,6 +2309,10 @@ document.addEventListener('DOMContentLoaded', () => {
                 targetDate = this.normalizeLocalDate(date);
                 if (targetDate && Number.isFinite(key)) cache?.set(key, targetDate);
             }
+            return targetDate;
+        },
+        isHabitCountableOnDate(habit, date) {
+            const targetDate = this.getNormalizedCountableDate(date);
             return !!targetDate
                 && this.isNormalizedHabitDateWithinTrackingRange(habit, targetDate)
                 && this.isHabitForDate(habit, targetDate);
@@ -2625,14 +2629,14 @@ document.addEventListener('DOMContentLoaded', () => {
                 for(let day=1; day<=daysInMonth; day++) {
                     const loopDate = new Date(year, month, day);
                     const dateStr = this.getDateString(loopDate);
-                    habits.forEach(habit => {
-                        if (this.isHabitCountableOnDate(habit, loopDate)) {
+                    const targetDate = this.getNormalizedCountableDate(loopDate);
+                    for (const habit of habits) {
+                        if (targetDate && this.isNormalizedHabitDateWithinTrackingRange(habit, targetDate)
+                            && this.isHabitForDate(habit, targetDate)) {
                             totalPossible++;
-                            if (this.isHabitCompletedOn(habit, dateStr)) {
-                                totalCompleted++;
-                            }
+                            if (this.isHabitCompletedOn(habit, dateStr)) totalCompleted++;
                         }
-                    });
+                    }
                 }
                 data.push(totalPossible > 0 ? (totalCompleted / totalPossible) * 100 : null);
             }

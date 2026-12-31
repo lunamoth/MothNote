@@ -854,22 +854,33 @@ class Dashboard {
             pending = null;
         }
         if (pending) {
-            if (hover || !pending.hover) return;
+            if (!pending.hover) return;
             clearTimeout(pending.timer);
-            pending = { url, hover: false, timer: null };
-            this.weatherPreparation = pending;
-            frame.dataset.weatherPending = '1';
-            // 아직 파싱 중이면 자식 문서가 표식을 읽습니다.
-            try { frame.contentDocument?.dispatchEvent(new Event('mothnote-weather-press')); } catch {}
+            if (!hover) {
+                // 호버에서 시작한 요청과 문서를 클릭/누름에서 그대로 사용합니다.
+                pending.hover = false;
+                frame.dataset.weatherPending = '1';
+            }
         } else {
             if (frame.getAttribute('src') !== 'about:blank' || frame.dataset.weatherUrl) return;
-            pending = { url, hover, timer: null };
+            pending = { url, hover, timer: null, startedAt: Date.now() };
             this.weatherPreparation = pending;
             frame.dataset.weatherPending = hover ? 'hover' : '1';
             this._setWeatherFrame(frame, url);
         }
-        // 타이머는 열기를 지연하지 않고, 클릭하지 않은 문서만 폐기합니다.
-        pending.timer = setTimeout(() => this._cancelWeatherPreparation(pending), 2500);
+        // 호버 중 한 번만 준비합니다. 사용하지 않은 프레임은 최대 30초 보관합니다.
+        // 성공한 자료는 기존 캐시에 저장되므로 이후 진입에서도 활용할 수 있습니다.
+        const remaining = Math.max(0, pending.startedAt + 30000 - Date.now());
+        pending.timer = setTimeout(() => this._cancelWeatherPreparation(pending), hover ? remaining : 2500);
+    }
+
+    _retainWeatherPreparationAfterHover() {
+        const pending = this.weatherPreparation;
+        if (!pending?.hover) return;
+        clearTimeout(pending.timer);
+        // 위젯 경계를 잠깐 벗어나거나 다시 들어올 때 요청을 반복하지 않습니다.
+        const remaining = Math.max(0, pending.startedAt + 30000 - Date.now());
+        pending.timer = setTimeout(() => this._cancelWeatherPreparation(pending), Math.min(12000, remaining));
     }
 
     _cancelWeatherPreparation(pending = this.weatherPreparation) {
@@ -878,6 +889,7 @@ class Dashboard {
         this.weatherPreparation = null;
         const frame = this.dom.weatherIframe;
         if (frame?.dataset.weatherPending) {
+            try { frame.contentDocument?.dispatchEvent(new Event('mothnote-weather-cancel')); } catch {}
             this._setWeatherFrame(frame, 'about:blank');
             delete frame.dataset.weatherPending;
         }
@@ -885,6 +897,8 @@ class Dashboard {
 
     async _openWeatherView() {
         const pending = this.weatherPreparation;
+        // 실제 클릭이 저장/이름 변경 확인을 기다리는 동안 준비 문서를 만료시키지 않습니다.
+        if (pending) clearTimeout(pending.timer);
         if (!(await prepareForDashboardNavigation('날씨 화면 열기'))) {
             this._cancelWeatherPreparation(pending);
             return;
@@ -914,6 +928,7 @@ class Dashboard {
         if (prepared && !reuse) this._cancelWeatherPreparation(prepared);
 
         this._hideMainPanels();
+        frame.dataset.weatherOpening = '1';
         view.style.display = 'grid';
         if (reuse) {
             clearTimeout(prepared.timer);
@@ -941,6 +956,7 @@ class Dashboard {
         void this.fetchWeather({ forceRefresh: true });
 
         if (this.dom.weatherViewContainer?.style.display === 'grid' && this.dom.weatherIframe) {
+            this.dom.weatherIframe.dataset.weatherOpening = '1';
             this._setWeatherFrame(this.dom.weatherIframe, this._getWeatherViewUrl());
         }
     }
@@ -949,6 +965,7 @@ class Dashboard {
         this._cancelWeatherPreparation();
         if (this.dom.weatherViewContainer) this.dom.weatherViewContainer.style.display = 'none';
         const frame = this.dom.weatherIframe;
+        if (frame) delete frame.dataset.weatherOpening;
         if (frame && (frame.dataset.weatherUrl || frame.getAttribute('src') !== 'about:blank')) this._setWeatherFrame(frame, 'about:blank');
         if (restorePanels) this._restoreMainPanels();
     }
@@ -1003,6 +1020,15 @@ class Dashboard {
     
     // [버그 수정] 날씨 위젯의 title 속성을 동적으로 업데이트하도록 수정
     _setupWeatherViewEvents() {
+        const frame = this.dom.weatherIframe;
+        // 대상 문서의 스크립트/로드가 끝나면 부모의 임시 스켈레톤을 제거합니다.
+        frame?.addEventListener('load', () => {
+            if (!frame.dataset.weatherOpening) return;
+            try {
+                const href = frame.contentWindow?.location.href;
+                if (href && href !== 'about:blank') delete frame.dataset.weatherOpening;
+            } catch { delete frame.dataset.weatherOpening; }
+        });
         if (this.dom.weatherContainer) {
             this.dom.weatherContainer.style.cursor = 'pointer';
             if (!this.dom.weatherContainer.title) {
@@ -1012,7 +1038,7 @@ class Dashboard {
                 if (event.pointerType === 'mouse' && event.isPrimary && event.buttons === 0) this._prepareWeatherView(true);
             });
             this.dom.weatherContainer.addEventListener('pointerleave', () => {
-                if (this.weatherPreparation?.hover) this._cancelWeatherPreparation();
+                this._retainWeatherPreparationAfterHover();
             });
             this.dom.weatherContainer.addEventListener('pointerdown', event => {
                 if (event.button === 0 && event.isPrimary) this._prepareWeatherView();

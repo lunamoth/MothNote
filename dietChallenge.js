@@ -482,6 +482,14 @@
         }
         return lo;
     };
+    // 커밋된 일별 기록은 날짜 오름차순으로 정제됩니다. 기간 탐색과 같은
+    // 이진 탐색으로 편집 대상을 찾고, 예외적으로 정렬이 깨진 경우의 조회도 보존합니다.
+    const findRecordIndexByDate = (records, key) => {
+        const index = getRecordDateBoundary(records, key, false);
+        return index < records.length && records[index].date === key ? index : records.findIndex(record => record.date === key);
+    };
+    const findRecordByDate = (records, key) => records[findRecordIndexByDate(records, key)];
+
     const getRecordDateRange = (records, startKey, endKey, getKey = record => record.date) =>
         records.slice(getRecordDateBoundary(records, startKey, false, getKey),
             getRecordDateBoundary(records, endKey, true, getKey));
@@ -1615,7 +1623,7 @@
         // 확인 없이 덮어쓰거나 삭제된 기록을 다시 생성해서는 안 됩니다.
         if (AppState.state.editingDate) {
             const source = AppState.state.formEditSource;
-            const currentRecord = AppState.records.find(r => r.date === AppState.state.editingDate);
+            const currentRecord = findRecordByDate(AppState.records, AppState.state.editingDate);
             if (!source || source.date !== AppState.state.editingDate || !isRecordEditSourceUnchanged(source, currentRecord)) {
                 clearFormEditMode();
                 // 입력값은 복사하거나 새 기록으로 명시적으로 제출할 수 있도록 유지합니다.
@@ -1631,7 +1639,7 @@
             const record = { date, weight: MathUtil.round(weight) };
             if (!isNaN(fat) && fatStr !== '') record.fat = MathUtil.round(fat);
 
-            const existingIndex = AppState.records.findIndex(r => r.date === date);
+            const existingIndex = findRecordIndexByDate(AppState.records, date);
 
             if (AppState.state.editingDate) {
                 // 수정 모드일 때
@@ -1722,7 +1730,7 @@
     }
 
     function editRecord(date) {
-        const record = AppState.records.find(r => r.date === date);
+        const record = findRecordByDate(AppState.records, date);
         if (record) {
             AppState.state.defaultRecordDate = null;
             AppState.getEl('dateInput').value = record.date;
@@ -7200,7 +7208,7 @@
                 sourceWeight,
                 sourceFat
             };
-            const sourceRecord = AppState.records.find(record => record.date === date);
+            const sourceRecord = findRecordByDate(AppState.records, date);
             if (!isRecordEditSourceUnchanged(normalizedDraft, sourceRecord)) {
                 clearInlineEditDraft();
                 return;
@@ -7238,7 +7246,7 @@
         const draft = AppState.state.inlineEditDraft;
         if (!draft || !DateUtil.isValidDateString(draft.date)) return false;
 
-        const record = AppState.records.find(item => item.date === draft.date);
+        const record = findRecordByDate(AppState.records, draft.date);
         if (!isRecordEditSourceUnchanged(draft, record)) {
             clearInlineEditDraft();
             if (record) showToast('원본 기록이 변경되어 오래된 인라인 편집을 취소했습니다.');
@@ -7814,7 +7822,7 @@
                 return;
             }
 
-            const record = AppState.records.find(r => r.date === date);
+            const record = findRecordByDate(AppState.records, date);
             if(!record) return;
 
             if (!currentDraft) {
@@ -7852,7 +7860,7 @@
                  return showToast(`유효한 체지방률을 입력해주세요 (${CONFIG.LIMITS.MIN_FAT}~${CONFIG.LIMITS.MAX_FAT}%).`);
             }
 
-            const recordIndex = AppState.records.findIndex(r => r.date === date);
+            const recordIndex = findRecordIndexByDate(AppState.records, date);
             if(recordIndex >= 0) {
                 if (!isRecordEditSourceUnchanged(draft, AppState.records[recordIndex])) {
                     clearInlineEditDraft();

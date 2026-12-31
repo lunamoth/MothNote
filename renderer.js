@@ -564,7 +564,11 @@ export const renderFolders = () => {
     fragment.appendChild(createListItemElement(CONSTANTS.VIRTUAL_FOLDERS.TRASH, CONSTANTS.ITEM_TYPE.FOLDER));
 
     folderList.replaceChildren(fragment);
+    updateCalendarSelection();
+};
 
+// 날짜 선택 색상은 폴더 목록의 DOM을 다시 만들지 않아도 갱신할 수 있습니다.
+const updateCalendarSelection = () => {
     const calendarGrid = document.getElementById('calendar-grid');
     if (calendarGrid) {
         const activeDateEl = calendarGrid.querySelector('.active-date');
@@ -1053,12 +1057,37 @@ const canReuseFolderRows = previous => {
     return !folderList.querySelector('.dragging, .drag-over-indicator, .drop-target, .ripple, [contenteditable="true"]');
 };
 
+// 폴더 데이터와 드래그 가능 여부가 동일하면 선택/날짜 필터만 갱신합니다.
+// 이름 편집 및 드래그 중에는 원래의 전체 렌더 경로를 유지합니다.
+const patchFolderSelection = (previous, next) => {
+    if (!previous || previous.folders !== next.folders || previous.trash !== next.trash
+        || previous.favorites !== next.favorites || previous.totalNoteCount !== next.totalNoteCount
+        || previous.renamingItemId || next.renamingItemId || state.isPerformingOperation
+        || (previous.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id)
+            !== (next.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id)
+        || folderList.querySelector('.dragging, .drag-over-indicator, .drop-target, .ripple, [contenteditable="true"]')) return false;
+    // 버튼/입력기에 포커스가 있는 경우 기존 포커스 수명과 동작을 유지합니다.
+    const focused = document.activeElement;
+    if (focused !== folderList && folderList.contains(focused)
+        && !focused.classList.contains('item-list-entry')) return false;
+    const activeRow = !next.dateFilter && next.activeFolderId
+        ? folderList.querySelector(`.item-list-entry[data-id="${CSS.escape(next.activeFolderId)}"]`) : null;
+    if (!next.dateFilter && next.activeFolderId && !activeRow) return false;
+    const previousRow = folderList.querySelector('.item-list-entry.active');
+    if (previousRow !== activeRow) {
+        previousRow?.classList.remove(CONSTANTS.CLASSES.ACTIVE);
+        activeRow?.classList.add(CONSTANTS.CLASSES.ACTIVE);
+    }
+    updateCalendarSelection();
+    return true;
+};
+
 let folderInputs;
 export const renderAll = async () => {
     const { folders, trash, favorites, totalNoteCount, activeFolderId, dateFilter, renamingItemId } = state;
     const inputs = { folders, trash, favorites, totalNoteCount, activeFolderId, dateFilter, renamingItemId };
     if (!folderInputs || Object.keys(inputs).some(key => inputs[key] !== folderInputs[key])) {
-        if (!canReuseFolderRows(folderInputs)) renderFolders();
+        if (!patchFolderSelection(folderInputs, inputs) && !canReuseFolderRows(folderInputs)) renderFolders();
         folderInputs = inputs;
     }
     renderNotes();

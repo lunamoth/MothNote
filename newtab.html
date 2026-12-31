@@ -89,6 +89,14 @@
         <div id="weather-view-container" style="display: none;">
             <button id="close-weather-view-btn" class="ripple-effect" title="날씨 뷰 닫기">❌</button>
             <iframe id="weather-iframe" src="about:blank"></iframe>
+            <div id="weather-opening-skeleton" aria-hidden="true">
+                <span class="weather-opening-title"></span>
+                <div class="weather-opening-cards">
+                    <div><i></i><b></b><i></i><i></i></div>
+                    <div><i></i><b></b><i></i><i></i></div>
+                </div>
+                <div class="weather-opening-cards weather-opening-lower"><div><i></i><i></i></div><div><i></i><i></i></div></div>
+            </div>
         </div>
 
         <!-- [기능 추가] 습관 트래커를 표시할 컨테이너와 iframe 추가 -->
