@@ -1581,7 +1581,28 @@ window.isTrackerReplacementPending = false;
 
 let keyboardNavDebounceTimer, draggedItemInfo = { id: null, type: null, sourceFolderId: null }, isListNavigating = false, dashboard;
 
-const setupRippleEffect = () => { document.body.addEventListener('click', (e) => { const button = getClosestElement(e.target, '.ripple-effect'); if (!button) return; const ripple = document.createElement('span'); const diameter = Math.max(button.clientWidth, button.clientHeight); ripple.style.width = ripple.style.height = `${diameter}px`; ripple.style.left = `${e.clientX - button.getBoundingClientRect().left - diameter / 2}px`; ripple.style.top = `${e.clientY - button.getBoundingClientRect().top - diameter / 2}px`; ripple.classList.add('ripple'); const existingRipple = button.querySelector('.ripple'); if (existingRipple) existingRipple.remove(); button.appendChild(ripple); setTimeout(() => { if (ripple.parentElement) ripple.remove(); }, 600); }); };
+const setupRippleEffect = () => {
+    const cleanupTimers = new WeakMap();
+    document.body.addEventListener('click', e => {
+        const button = getClosestElement(e.target, '.ripple-effect');
+        if (!button) return;
+        const ripple = document.createElement('span');
+        const diameter = Math.max(button.clientWidth, button.clientHeight);
+        const rect = button.getBoundingClientRect();
+        ripple.style.width = ripple.style.height = `${diameter}px`;
+        ripple.style.left = `${e.clientX - rect.left - diameter / 2}px`;
+        ripple.style.top = `${e.clientY - rect.top - diameter / 2}px`;
+        ripple.classList.add('ripple');
+        // 연속 클릭으로 사라진 효과의 DOM과 정리 콜백을 600ms 동안 붙들지 않습니다.
+        const existing = button.querySelector('.ripple');
+        if (existing) {
+            clearTimeout(cleanupTimers.get(existing));
+            existing.remove();
+        }
+        button.appendChild(ripple);
+        cleanupTimers.set(ripple, setTimeout(() => ripple.remove(), 600));
+    });
+};
 // [버그 수정] handleRestoreItem, handlePermanentlyDeleteItem 호출 시 type 인자 추가
 const handleItemActionClick = async (button, id, type) => { 
     if (button.classList.contains('pin-btn')) await handlePinNote(id); 
@@ -2278,9 +2299,11 @@ const initializeDragAndDrop = () => { setupDragAndDrop(folderList, CONSTANTS.ITE
 
 const setupGlobalEventListeners = () => {
     const persistSessionOnExit = () => {
-        // 교체 가져오기 직후 오래된 세션을 다시 쓰지 않습니다.
-        if (window.isImporting) return;
-        saveSession();
+        // 교체 가져오기 직후에는 이전 선택을 다시 쓰지 않습니다.
+        // 저장에 실패했을 때는 이미 예약된 키보드 저장 기회를 남겨 둡니다.
+        if (!window.isImporting && !saveSession()) return;
+        clearTimeout(keyboardNavDebounceTimer);
+        keyboardNavDebounceTimer = undefined;
     };
     // unload에 의존하지 않고 동기 세션 저장을 가시성 변경 및 pagehide에서 수행합니다.
     window.addEventListener('pagehide', persistSessionOnExit);

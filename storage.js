@@ -135,8 +135,10 @@ const getTrashItemKind = item => {
 // 같은 유형의 원본 ID가 둘 이상이면 즐겨찾기·활성 노트·원래 폴더 등의 참조가
 // 어느 항목을 가리켰는지 무손실로 판별할 수 없습니다. 이런 상태를 임의로 첫 번째
 // 항목에 연결한 뒤 저장하면 손상 원본보다 복구 가능성이 더 낮아지므로 자동 정제하지 않습니다.
-const findAmbiguousDuplicateOriginalId = (data, seenFolderIds = new Set(), seenNoteIds = new Set(), idCheck = null) => {
-    const register = (seenIds, rawId, itemType) => {
+const findAmbiguousDuplicateOriginalId = (data, idCheck = null) => {
+    const seenFolderIds = idCheck?.folderIds ?? new Set();
+    const seenNoteIds = idCheck?.noteOwners ?? new Set();
+    const register = (seenIds, rawId, itemType, ownerId = null) => {
         if (idCheck?.allCanonical) {
             const prefix = itemType === CONSTANTS.ITEM_TYPE.FOLDER ? CONSTANTS.ID_PREFIX.FOLDER : CONSTANTS.ID_PREFIX.NOTE;
             idCheck.allCanonical = isValidItemIdForType(rawId, prefix);
@@ -147,15 +149,16 @@ const findAmbiguousDuplicateOriginalId = (data, seenFolderIds = new Set(), seenN
         if (seenIds.has(normalizedId)) {
             return { id: normalizedId, itemType };
         }
-        seenIds.add(normalizedId);
+        if (idCheck && itemType === CONSTANTS.ITEM_TYPE.NOTE) seenIds.set(normalizedId, ownerId);
+        else seenIds.add(normalizedId);
         return null;
     };
 
-    const scanNotes = notes => {
+    const scanNotes = (notes, ownerId = null) => {
         if (!Array.isArray(notes)) return null;
         for (const note of notes) {
             if (!note || typeof note !== 'object' || Array.isArray(note)) continue;
-            const duplicate = register(seenNoteIds, note.id, CONSTANTS.ITEM_TYPE.NOTE);
+            const duplicate = register(seenNoteIds, note.id, CONSTANTS.ITEM_TYPE.NOTE, ownerId);
             if (duplicate) return duplicate;
         }
         return null;
@@ -166,14 +169,19 @@ const findAmbiguousDuplicateOriginalId = (data, seenFolderIds = new Set(), seenN
         if (!folder || typeof folder !== 'object' || Array.isArray(folder)) continue;
         const duplicateFolder = register(seenFolderIds, folder.id, CONSTANTS.ITEM_TYPE.FOLDER);
         if (duplicateFolder) return duplicateFolder;
-        const duplicateNote = scanNotes(folder.notes);
+        const duplicateNote = scanNotes(folder.notes, folder.id);
         if (duplicateNote) return duplicateNote;
     }
 
+    if (idCheck) idCheck.activeCount = seenNoteIds.size;
     const trash = Array.isArray(data?.trash) ? data.trash : [];
     for (const item of trash) {
         if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
-        const itemKind = getTrashItemKind(item);
+        // 저장본은 앞 단계에서 폴더의 notes 배열과 노트의 필드를 모두 확인했습니다.
+        // 아직 검사하지 않은 가져오기 원본은 기존 유형 판정을 그대로 거칩니다.
+        const itemKind = idCheck
+            ? (hasOwnDataField(item, 'notes') ? CONSTANTS.ITEM_TYPE.FOLDER : CONSTANTS.ITEM_TYPE.NOTE)
+            : getTrashItemKind(item);
         if (itemKind === CONSTANTS.ITEM_TYPE.FOLDER) {
             const duplicateFolder = register(seenFolderIds, item.id, CONSTANTS.ITEM_TYPE.FOLDER);
             if (duplicateFolder) return duplicateFolder;
@@ -286,25 +294,31 @@ const getFolderIdAfterSanitization = (folderId, folderIdUpdateMap = new Map()) =
 
 // 세션 상태(활성 폴더/노트 등) 저장
 // 초기화 중 임의의 중간 상태는 저장하지 않되, loadData()가 검증을 끝낸 최종 상태만 명시적으로 저장할 수 있습니다.
-// 폴더별 선택은 변경할 때마다 새 객체로 교체됩니다. 같은 세션의 탭 전환과
-// pagehide에서는 직렬화만 재사용하고, 다른 탭의 쓰기를 고려해 매번 저장합니다.
+// 폴더별 선택은 변경할 때마다 새 객체로 교체됩니다. 탭 전환·pagehide가
+// 연달아 와도 현재 저장된 원문까지 같은 경우에만 중복 쓰기를 생략합니다.
 let lastSerializedSession = null;
 export const saveSession = ({ allowDuringInitialization = false } = {}) => {
-    if (window.hasInitializationFailed || (window.isInitializing && !allowDuringInitialization)) return;
+    if (window.hasInitializationFailed || (window.isInitializing && !allowDuringInitialization)) return false;
     try {
         const { activeFolderId: f, activeNoteId: n, noteSortOrder: s, lastActiveNotePerFolder: l } = state;
         const last = lastSerializedSession;
         if (!last || last.f !== f || last.n !== n || last.s !== s || last.l !== l) {
             lastSerializedSession = { f, n, s, l, json: JSON.stringify({ f, n, s, l }) };
+        } else {
+            try {
+                if (localStorage.getItem(CONSTANTS.LS_KEY) === last.json) return true;
+            } catch { /* 조회가 막힌 경우에도 기존 저장 시도는 유지합니다. */ }
         }
         localStorage.setItem(CONSTANTS.LS_KEY, lastSerializedSession.json);
+        return true;
     } catch (e) {
         console.error("세션 저장 실패:", e);
+        return false;
     }
 };
 
 
-const buildDataReferenceContext = (data, verifiedOwners = null, verifiedFavorites = null) => {
+const buildDataReferenceContext = (data, verifiedOwners = null, verifiedFavorites = null, verifiedTrashIds = null) => {
     const folders = Array.isArray(data?.folders) ? data.folders : [];
     const trash = Array.isArray(data?.trash) ? data.trash : [];
     const favorites = verifiedFavorites ?? new Set();
@@ -319,7 +333,7 @@ const buildDataReferenceContext = (data, verifiedOwners = null, verifiedFavorite
     const activeNoteIds = verifiedOwners ?? new Set();
     // 휴지통에는 삭제된 폴더와 노트가 함께 있으므로, 마지막 활성 "노트" 참조에는
     // 실제 노트 ID만 허용합니다. 폴더 ID까지 포함하면 activeNoteId가 폴더를 가리킬 수 있습니다.
-    const trashNoteIds = new Set();
+    const trashNoteIds = verifiedTrashIds ?? new Set();
 
     folders.forEach(folder => {
         if (!folder?.id) return;
@@ -338,7 +352,7 @@ const buildDataReferenceContext = (data, verifiedOwners = null, verifiedFavorite
         noteIdsByFolder.set(folderId, noteIds);
     });
 
-    trash.forEach(item => {
+    if (!verifiedTrashIds) trash.forEach(item => {
         if (item?.id && getTrashItemKind(item) === CONSTANTS.ITEM_TYPE.NOTE) {
             trashNoteIds.add(String(item.id));
         }
@@ -524,10 +538,13 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null, { forStartup
     // 유형별 중복 검사가 전체 중복 검사도 충족합니다. 하나라도 보정 대상이면
     // 처음부터 기존 교차 유형 검사와 ID 재발급을 모두 수행합니다.
     const seenOriginalFolderIds = new Set();
-    const seenOriginalNoteIds = new Set();
+    const seenOriginalNoteIds = new Map();
     const { FOLDER, NOTE } = CONSTANTS.ID_PREFIX;
-    const idCheck = { allCanonical: !FOLDER.startsWith(NOTE) && !NOTE.startsWith(FOLDER) };
-    const ambiguousDuplicateId = findAmbiguousDuplicateOriginalId(data, seenOriginalFolderIds, seenOriginalNoteIds, idCheck);
+    const idCheck = {
+        allCanonical: !FOLDER.startsWith(NOTE) && !NOTE.startsWith(FOLDER),
+        folderIds: seenOriginalFolderIds, noteOwners: seenOriginalNoteIds, activeCount: 0
+    };
+    const ambiguousDuplicateId = findAmbiguousDuplicateOriginalId(data, idCheck);
     if (ambiguousDuplicateId) {
         console.warn(
             `[Data Sanitization] Duplicate ${ambiguousDuplicateId.itemType} ID "${ambiguousDuplicateId.id}" was detected. `
@@ -616,7 +633,12 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null, { forStartup
     // 시작 시에는 저장본에 선택 이력이 없어도 별도 세션의 폴더·노트 소속을 검사합니다.
     // 이미 방문하는 노트에서 소속을 기록해 이후 폴더별 Set과 전체 Set의 중복 생성을 피합니다.
     const needsReferences = forStartup || Object.keys(data.lastActiveNotePerFolder).length > 0;
-    const activeNoteIds = needsReferences ? new Map() : new Set();
+    // ID 보정이 하나도 없을 때에만 중복 검사에서 기록한 소속을 재사용합니다.
+    // 휴지통이 더 크면 대량 삭제보다 활성 노트만 별도로 기록하는 편이 저렴합니다.
+    // ID 재발급이 필요하면 원본 맵을 보존하고 정제한 ID로 별도 색인을 만듭니다.
+    const reuseOwners = idCheck.allCanonical && idCheck.activeCount >= seenOriginalNoteIds.size - idCheck.activeCount;
+    const activeNoteIds = reuseOwners ? seenOriginalNoteIds : new Map();
+    const trashNoteIds = needsReferences ? new Set() : null;
     const normalizeNote = (rawNote, isTrash = false, folderId = null) => {
         if (!rawNote || typeof rawNote !== 'object' || Array.isArray(rawNote)) {
             markChanged();
@@ -626,10 +648,8 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null, { forStartup
         const note = rawNote;
         const originalId = note.id;
         normalizeId(note, CONSTANTS.ID_PREFIX.NOTE, CONSTANTS.ITEM_TYPE.NOTE);
-        if (!isTrash) {
-            if (needsReferences) activeNoteIds.set(note.id, folderId);
-            else activeNoteIds.add(note.id);
-        }
+        if (!reuseOwners && !isTrash) activeNoteIds.set(note.id, folderId);
+        if (reuseOwners && isTrash) activeNoteIds.delete(note.id);
         // 저장된 문자열 제목은 가져오기와 동일하게 공백·줄바꿈·빈 문자열까지 보존합니다.
         // 표시용 대체 제목은 렌더러에서만 적용합니다.
         if (typeof note.title !== 'string') {
@@ -707,18 +727,17 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null, { forStartup
         }
     });
 
-    data.trash = data.trash
-        .map(item => {
-            if (!item || typeof item !== 'object' || Array.isArray(item)) {
-                markChanged();
-                return null;
-            }
-            const itemKind = getTrashItemKind(item);
-            return itemKind === CONSTANTS.ITEM_TYPE.FOLDER
-                ? normalizeFolder(item, true)
-                : normalizeNote(item, true);
-        })
-        .filter(Boolean);
+    const normalizedTrash = [];
+    data.trash.forEach(item => {
+        // hasInvalidTrashRecords를 통과한 뒤에는 폴더만 notes 배열을 가집니다.
+        const isFolder = hasOwn(item, 'notes');
+        const normalized = isFolder ? normalizeFolder(item, true) : normalizeNote(item, true);
+        if (!normalized) return;
+        normalizedTrash.push(normalized);
+        // 삭제한 폴더 안의 노트는 휴지통에서 직접 선택할 수 없습니다.
+        if (!isFolder) trashNoteIds?.add(normalized.id);
+    });
+    data.trash = normalizedTrash;
 
     // 즐겨찾기는 노트 ID 맵만 적용해야 폴더/노트 간 손상 ID 충돌에서도 잘못된 유형으로 이동하지 않습니다.
     const originalFavorites = data.favorites;
@@ -735,20 +754,23 @@ export const verifyAndSanitizeLoadedData = (data, noteDraft = null, { forStartup
     }
     data.favorites = normalizedFavorites;
 
-    data.trash.forEach(item => {
-        const applyOriginalFolderFix = (note) => {
+    // normalizeNote에서 문자열 변환까지 마쳤으므로 폴더 ID가 바뀐 경우에만 재방문합니다.
+    if (folderIdUpdateMap.size) {
+        const applyOriginalFolderFix = note => {
             if (note?.originalFolderId !== undefined && note.originalFolderId !== null) {
                 const normalizedId = String(note.originalFolderId);
                 assignNormalizedValue(note, 'originalFolderId', folderIdUpdateMap.get(normalizedId) || normalizedId);
             }
         };
-        if (item?.type === CONSTANTS.ITEM_TYPE.FOLDER) item.notes.forEach(applyOriginalFolderFix);
-        else applyOriginalFolderFix(item);
-    });
+        for (const item of data.trash) {
+            if (item.type === CONSTANTS.ITEM_TYPE.FOLDER) item.notes.forEach(applyOriginalFolderFix);
+            else applyOriginalFolderFix(item);
+        }
+    }
 
     // 정제한 ID와 소속을 다시 순회하지 않도록, 이 저장본의 세션 검증에서만 공유합니다.
     const referenceContext = needsReferences
-        ? buildDataReferenceContext(data, activeNoteIds, favoriteIds) : null;
+        ? buildDataReferenceContext(data, activeNoteIds, favoriteIds, trashNoteIds) : null;
     const typedIdMaps = { folderIdUpdateMap, noteIdUpdateMap, referenceContext };
     // 실제 폴더뿐 아니라 가상 폴더 세션도 정상 참조로 인정합니다.
     data.lastActiveNotePerFolder = sanitizeLastActiveNoteMap(
@@ -2573,7 +2595,7 @@ const exportCurrentData = async (settings) => {
             && chrome.runtime
             && typeof chrome.runtime.getManifest === 'function')
             ? chrome.runtime.getManifest().version
-            : '35.4';
+            : '36.1';
 
         // 폴더별 마지막 선택은 appState보다 localStorage 세션에서 더 자주 갱신됩니다.
         // 영구 저장본을 기준으로 백업하되, 현재 세션의 최신 선택을 덮어써서 오래된 탐색 상태가 내보내지지 않게 합니다.

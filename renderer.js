@@ -314,8 +314,9 @@ const getCachedNoteSnippet = (item, content) => {
 };
 
 const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
-    const nameSpan = li.querySelector('.item-name');
-    const snippetDiv = li.querySelector('.item-snippet');
+    // 노트 원형에서 수량 표시를 제거한 뒤에는 제목과 미리보기만 남습니다.
+    const details = li.firstElementChild;
+    const nameSpan = details.firstElementChild;
     
     const isTrashView = state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id;
 
@@ -367,6 +368,10 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
         favoriteBtn.classList.add('favorited');
     }
 
+    updateNoteSnippet(li, details.lastElementChild, item);
+};
+
+const updateNoteSnippet = (li, snippetDiv, item) => {
     const content = item.content || '';
     const term = state.searchTerm;
     let snippetText = '';
@@ -391,6 +396,11 @@ const _updateNoteListItemElement = (li, item, isBeingRenamed) => {
         highlightText(snippetDiv, snippetText, term);
         snippetDiv.style.display = 'block';
         li.classList.add('has-snippet');
+    } else if (li.classList.contains('has-snippet')) {
+        // 공백만 있는 본문도 공백 검색 중에는 일치할 수 있습니다.
+        snippetDiv.textContent = '';
+        snippetDiv.style.display = 'none';
+        li.classList.remove('has-snippet');
     }
 };
 
@@ -495,7 +505,7 @@ const createListItemElement = (item, type) => {
 
 const updatePinDivider = (listElement, items) => {
     const pinDividerId = 'pin-divider';
-    listElement.querySelector(`#${pinDividerId}`)?.remove();
+    // 두 호출부 모두 노트 행만 담은 새 목록으로 교체한 직후입니다.
     
     if (state.activeFolderId !== CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) {
         const firstUnpinnedIndex = items.findIndex(item => !item.isPinned);
@@ -511,15 +521,27 @@ const updatePinDivider = (listElement, items) => {
     }
 };
 
-const renderList = (listElement, items, type) => {
+const renderList = (listElement, items, type, previous = null) => {
     const fragment = document.createDocumentFragment();
     // 현재 표시 중인 목록만 색인합니다. 전체 교체 시 이전 행과 색인은 함께 해제됩니다.
     const rows = new Map();
     items.forEach((item, index) => {
-        const row = createListItemElement(item, type);
+        let row = previous?.rows.get(item.id);
+        if (row && row.parentElement === listElement && row.dataset.id === item.id) {
+            // 원본과 즐겨찾기가 같은 검색에서는 제목·본문 강조와 선택만 바뀝니다.
+            // 기존 버튼을 복제하지 않고 다음 목록으로 옮깁니다.
+            fragment.appendChild(row);
+            row.classList.toggle(CONSTANTS.CLASSES.ACTIVE, item.id === state.activeNoteId);
+            row.classList.toggle('defer-layout', index >= 32);
+            const details = row.firstElementChild;
+            highlightText(details.firstElementChild, item.title || '📝 제목 없음', state.searchTerm);
+            updateNoteSnippet(row, details.lastElementChild, item);
+        } else {
+            row = createListItemElement(item, type);
+            if (index >= 32) row.classList.add('defer-layout');
+            fragment.appendChild(row);
+        }
         rows.set(item.id, row);
-        if (index >= 32) row.classList.add('defer-layout');
-        fragment.appendChild(row);
     });
     listElement.replaceChildren(fragment);
     
@@ -766,6 +788,11 @@ export const renderNotes = () => {
     if (notesPanelTitle.title !== panelTitle) notesPanelTitle.title = panelTitle;
 
     const sourceNotes = viewData.notes;
+    const searchOnly = lastNoteList && !viewData.isTrashView
+        && sortedNotesCache.sourceNotes === sourceNotes && sortedNotesCache.searchTerm !== state.searchTerm
+        && lastNoteList.items === sortedNotesCache.result && lastNoteList.folderId === state.activeFolderId
+        && lastNoteList.favorites === state.favorites && !state.isPerformingOperation
+        && !lastNoteList.renaming && !state.renamingItemId;
     const orderOnly = viewData.isSortable && sortedNotesCache.sourceNotes === sourceNotes
         && sortedNotesCache.searchTerm === state.searchTerm && sortedNotesCache.sortOrder !== state.noteSortOrder
         && lastNoteList?.items === sortedNotesCache.result;
@@ -780,7 +807,13 @@ export const renderNotes = () => {
 
         // 휴지통의 원본 배열(state.trash)을 렌더 단계에서 직접 정렬하면
         // 표시만 했는데도 메모리 상태 순서가 바뀝니다. 반드시 복사본만 정렬합니다.
-        if (viewData.isTrashView) sortedNotes = sortTrashNotesForDisplay(filteredNotes);
+        // 같은 검색에 글자를 더해도 일치 항목이 하나도 빠지지 않았다면 정렬도 그대로입니다.
+        if (searchOnly && sortedNotesCache.sortOrder === state.noteSortOrder
+            && filteredNotes.length === lastNoteList.items.length
+            && state.searchTerm.toLowerCase().includes(lastNoteList.searchTerm.toLowerCase())) {
+            sortedNotes = lastNoteList.items;
+        }
+        else if (viewData.isTrashView) sortedNotes = sortTrashNotesForDisplay(filteredNotes);
         else if (viewData.isSortable) sortedNotes = sortNotes(filteredNotes, state.noteSortOrder);
         else sortedNotes = filteredNotes;
 
@@ -816,8 +849,10 @@ export const renderNotes = () => {
     }
     // 검색에서 편집 중인 노트를 임시로 앞에 붙였으면 원래 색인으로 판정하지 않습니다.
     const activeNoteIsSelectable = !state.activeNoteId || (
-        displayedRows && lastNoteList.items === sortedNotes && !viewData.isTrashView
-            ? displayedRows.has(state.activeNoteId) && state.noteMap.has(state.activeNoteId)
+        displayedRows && lastNoteList.items === sortedNotes
+            ? (viewData.isTrashView
+                ? displayedRows.get(state.activeNoteId)?.dataset.type === CONSTANTS.ITEM_TYPE.NOTE
+                : displayedRows.has(state.activeNoteId) && state.noteMap.has(state.activeNoteId))
             : sortedNotes.some(item => item?.id === state.activeNoteId && isSelectableRenderedNote(item))
     );
     if (state.activeNoteId
@@ -846,7 +881,11 @@ export const renderNotes = () => {
     } else {
         const reused = (orderOnly && reorderNoteRows(lastNoteList, sortedNotes))
             || patchSavedNoteRows(lastNoteList, sortedNotes);
-        const rows = reused ? lastNoteList.rows : renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE);
+        // 포커스·이름 변경·드래그·클릭 효과가 남은 행은 원래 렌더링 경로로 처리합니다.
+        const searchRows = searchOnly && !noteList.contains(document.activeElement)
+            && !noteList.querySelector('.dragging, .drag-over-indicator, .ripple, [contenteditable="true"]')
+            ? lastNoteList : null;
+        const rows = reused ? lastNoteList.rows : renderList(noteList, sortedNotes, CONSTANTS.ITEM_TYPE.NOTE, searchRows);
         lastNoteList = {
             rows, items: sortedNotes, folderId: state.activeFolderId, active: state.activeNoteId,
             renaming: state.renamingItemId, favorites: state.favorites, searchTerm: state.searchTerm

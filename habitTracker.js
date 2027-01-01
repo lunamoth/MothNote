@@ -982,19 +982,22 @@ document.addEventListener('DOMContentLoaded', () => {
             };
             
             const renderFunction = viewRenderers[this.state.currentView];
-            if (renderFunction) {
-                // 한 화면의 동기 렌더에서만 집계와 생성일을 재사용합니다.
-                // 입력·저장·자정 이후의 호출은 항상 다시 계산합니다.
-                this._renderCalculationCache = {
-                    stats: new Map(), createdDates: new Map(), countableDates: new Map(),
-                    dateStrings: new Map(), parsedDates: new Map(), reportDays: new Map(),
-                    today: this.normalizeLocalDate(new Date()), heatmap: null
-                };
-                try {
-                    renderFunction.call(this);
-                } finally {
-                    this._renderCalculationCache = null;
-                }
+            if (renderFunction) this.withCalculationCache(renderFunction);
+        },
+
+        // 화면 표시 또는 한 번의 업적 검사 안에서만 공통 날짜와 통계를 재사용합니다.
+        // 저장 실패로 중첩 렌더가 발생해도 서로의 계산 결과를 덮어쓰지 않습니다.
+        withCalculationCache(calculate) {
+            const previous = this._renderCalculationCache;
+            this._renderCalculationCache = {
+                stats: new Map(), createdDates: new Map(), countableDates: new Map(),
+                dateStrings: new Map(), parsedDates: new Map(), reportDays: new Map(),
+                today: this.normalizeLocalDate(new Date()), heatmap: null
+            };
+            try {
+                return calculate.call(this);
+            } finally {
+                this._renderCalculationCache = previous ?? null;
             }
         },
         
@@ -2124,6 +2127,7 @@ document.addEventListener('DOMContentLoaded', () => {
             const today = this._renderCalculationCache?.today ?? this.normalizeLocalDate(new Date());
             const createdDate = this.getHabitCreatedLocalDate(habit);
             const completedDates = [];
+            let needsSort = false;
             if (today && createdDate) {
                 const first = createdDate.getTime(), last = today.getTime();
                 for (const dateStr of Object.keys(habit.logs)) {
@@ -2132,13 +2136,16 @@ document.addEventListener('DOMContentLoaded', () => {
                     const time = date.getTime();
                     // 일정에서 빠진 과거 기록은 데이터에 남기고 완료 통계에서 제외합니다.
                     if (time >= first && time <= last && this.getDateString(date) === dateStr
-                        && this.isHabitForDate(habit, date)) completedDates.push(date);
+                        && this.isHabitForDate(habit, date)) {
+                        if (!needsSort && completedDates.length && time < completedDates[completedDates.length - 1].getTime()) needsSort = true;
+                        completedDates.push(date);
+                    }
                 }
             }
             const totalCompletions = completedDates.length;
             if (totalCompletions === 0) return { currentStreak: 0, longestStreak: 0, totalCompletions, completionRate: 0 };
 
-            completedDates.sort((a, b) => a.getTime() - b.getTime());
+            if (needsSort) completedDates.sort((a, b) => a.getTime() - b.getTime());
             let longestStreak = 0;
             let currentLongestStreak = 0;
             let lastCompletionDate = null;
@@ -2870,13 +2877,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
         },
         checkAllAchievements() {
-            // 같은 체크 동작의 업적 검사에서만 재사용합니다. 다음 입력은 다시 계산합니다.
-            const statsByHabit = new Map();
-            const getHabitStats = habit => {
-                if (!statsByHabit.has(habit)) statsByHabit.set(habit, this.calculateHabitStats(habit));
-                return statsByHabit.get(habit);
-            };
-            Object.keys(achievementList).forEach(id => this.checkAchievement(id, false, getHabitStats));
+            this.withCalculationCache(() => {
+                for (const id of Object.keys(achievementList)) this.checkAchievement(id);
+            });
         },
         
         checkComebackAchievement(habit, dateStr, isChecked) {

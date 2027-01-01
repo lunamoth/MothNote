@@ -398,7 +398,7 @@
             if (cached) return new Date(cached.time);
             const [year, month, day] = str.split('-').map(Number);
             const date = DateUtil.fromParts(year, month - 1, day);
-            if (renderDates) renderDates.set(str, { time: date.getTime(), day: calendarStamp(date) });
+            if (renderDates) renderDates.set(str, { time: date.getTime(), day: calendarStamp(date), weekday: date.getDay() });
             return date;
         },
         format: (date) => {
@@ -469,6 +469,11 @@
         const date = DateUtil.parse(key);
         return date ? calendarStamp(date) : NaN;
     };
+
+    // 읽기 전용 요일·날짜 간격에는 현지 달력 기준의 기존 값을 씁니다.
+    // 날짜를 직접 이동하는 차트와 필터는 계속 독립적인 Date 객체를 사용합니다.
+    const recordWeekday = key => renderDates?.get(key)?.weekday ?? DateUtil.parse(key).getDay();
+    const recordDayGap = (from, to) => (recordDay(to) - recordDay(from)) / 86400000;
 
     // 정제된 기록은 날짜순이며 YYYY-MM-DD 형식입니다. 기간의 양 끝을
     // 이진 탐색하고, 해당 범위만 복사합니다(양쪽 날짜 포함).
@@ -2371,9 +2376,8 @@
                 const after = records[i + 1];
                 if (after.weight > before.weight && isNextCalendarDay(before, after)) {
                     // 증가 직전의 체중 이하로 돌아온 첫 기록을 사용합니다.
-                    const afterDate = DateUtil.parse(after.date);
-                    const days = DateUtil.daysBetween(afterDate, DateUtil.parse(restored.date));
-                    if (afterDate.getDay() === 6) {
+                    const days = recordDayGap(after.date, restored.date);
+                    if (recordWeekday(after.date) === 6) {
                         saturdayGainDays += days;
                         saturdayGainCount++;
                     }
@@ -2437,7 +2441,7 @@
         const fridayToMonday = [];
         let saturdayDefended = false;
         for (const { date, weight } of records) {
-            if (DateUtil.parse(date).getDay() !== 1) continue;
+            if (recordWeekday(date) !== 1) continue;
             const fridayWeight = weightsByDate.get(DateUtil.addDays(date, -3));
             if (fridayWeight !== undefined) fridayToMonday.push(weight - fridayWeight);
             const saturdayWeight = weightsByDate.get(DateUtil.addDays(date, -2));
@@ -2551,7 +2555,7 @@
             if (end - start < 2) return "-";
             const first = records[start], last = records[end - 1];
             const diff = MathUtil.diff(last.weight, first.weight);
-            const d = DateUtil.daysBetween(DateUtil.parse(first.date), DateUtil.parse(last.date));
+            const d = recordDayGap(first.date, last.date);
             if (d === 0) return "-";
             const g = Math.round((diff / d) * 1000);
             return `${g > 0 ? '+' : ''}${g}g / 일`;
@@ -2762,7 +2766,7 @@
         if(recentRecs.length > 2) {
             const first = recentRecs[0];
             const last = recentRecs[recentRecs.length-1];
-            const days = DateUtil.daysBetween(DateUtil.parse(first.date), DateUtil.parse(last.date));
+            const days = recordDayGap(first.date, last.date);
             if(days > 0) {
                 const lossKg = MathUtil.diff(first.weight, last.weight);
                 const dailyLoss = lossKg / days;
@@ -2861,7 +2865,7 @@
              
              const startW7 = last7[0].weight;
              const endW7 = last7[last7.length-1].weight;
-             const wSpeed = MathUtil.diff(endW7, startW7) / DateUtil.daysBetween(DateUtil.parse(last7[0].date), DateUtil.parse(last7[last7.length-1].date)) * 7;
+             const wSpeed = MathUtil.diff(endW7, startW7) / recordDayGap(last7[0].date, last7[last7.length-1].date) * 7;
              const wSpeedEl = AppState.getEl('weeklySpeedDisplay');
              if(wSpeedEl) wSpeedEl.innerText = `${wSpeed.toFixed(2)} kg/주`;
              
@@ -3117,7 +3121,7 @@
         let weekendSpike = 0;
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-             const d = DateUtil.parse(AppState.records[i].date).getDay();
+             const d = recordWeekday(AppState.records[i].date);
              if(d === 1 && AppState.records[i].weight > AppState.records[i-1].weight + 0.5) weekendSpike++;
         }
         if(weekendSpike >= 3) persona = PERSONA.WEEKEND;
@@ -3171,7 +3175,7 @@
             const previous = AppState.records[i - 1];
             const current = AppState.records[i];
             if (!isNextCalendarDay(previous, current)) continue;
-            const d = DateUtil.parse(current.date).getDay();
+            const d = recordWeekday(current.date);
             const diff = MathUtil.diff(current.weight, previous.weight);
             dayDeltas[d] += diff;
             dayCounts[d]++;
@@ -3232,11 +3236,11 @@
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
             const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
             if(diff >= 0.4) {
-                const spikeDay = DateUtil.parse(AppState.records[i].date).getDay();
+                const spikeDay = recordWeekday(AppState.records[i].date);
                 for(let j=i+1; j<Math.min(i+7, AppState.records.length); j++) {
                     if (recordDay(AppState.records[j].date) - recordDay(AppState.records[i].date) >= 7 * 86400000) break;
                     if(AppState.records[j].weight <= AppState.records[i-1].weight) {
-                        const recoveryDay = DateUtil.parse(AppState.records[j].date).getDay();
+                        const recoveryDay = recordWeekday(AppState.records[j].date);
                         recoveries.push({ spike: spikeDay, recovery: recoveryDay });
                         break;
                     }
@@ -3473,7 +3477,7 @@
 
         // 31. 시간 단축 마일리지 (실제 경과 일수와 최근 추세 비교)
         if(remaining > 0 && AppState.records.length > 30 && currentForecast.available) {
-             const totalDays = DateUtil.daysBetween(DateUtil.parse(AppState.records[0].date), DateUtil.parse(lastRec.date));
+             const totalDays = recordDayGap(AppState.records[0].date, lastRec.date);
              const avgSpeed = totalDays > 0 ? (AppState.records[0].weight - s.current) / totalDays : 0;
              const recentSpeed = Math.abs(currentForecast.trend.slopeKgPerDay);
              if(avgSpeed > 0 && recentSpeed > avgSpeed) {
@@ -3505,7 +3509,7 @@
         if (distToNextZone > 0 && recentRecsForZone.length > 5) {
              const firstR = recentRecsForZone[0];
              const lastR = recentRecsForZone[recentRecsForZone.length - 1];
-             const periodDays = DateUtil.daysBetween(DateUtil.parse(firstR.date), DateUtil.parse(lastR.date));
+             const periodDays = recordDayGap(firstR.date, lastR.date);
              const weightLoss = firstR.weight - lastR.weight;
 
              if (weightLoss > 0 && periodDays > 0) {
@@ -3595,8 +3599,7 @@
         let monGains = 0, monCount = 0;
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date);
-            if (d.getDay() === 1) { // 월요일
+            if (recordWeekday(AppState.records[i].date) === 1) { // 월요일
                 if (AppState.records[i].weight > AppState.records[i-1].weight) monGains++;
                 monCount++;
             }
@@ -3609,8 +3612,7 @@
         let friLosses = 0, friCount = 0;
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i - 1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date);
-            if (d.getDay() === 5) { // 금요일
+            if (recordWeekday(AppState.records[i].date) === 5) { // 금요일
                 if (AppState.records[i].weight < AppState.records[i-1].weight) friLosses++;
                 friCount++;
             }
@@ -3623,7 +3625,7 @@
         let gapChange = 0;
         let gapCount = 0;
         for(let i=1; i<AppState.records.length; i++) {
-            const days = DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date));
+            const days = recordDayGap(AppState.records[i-1].date, AppState.records[i].date);
             if (days >= 3) {
                 gapChange += MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
                 gapCount++;
@@ -3658,12 +3660,9 @@
         if (AppState.records.length > 10) {
             let quitStreak3 = 0;
             for(let i=0; i<AppState.records.length-3; i++) {
-                const d1 = DateUtil.parse(AppState.records[i].date);
-                const d3 = DateUtil.parse(AppState.records[i+2].date);
-                if (DateUtil.daysBetween(d1, d3) === 2) { 
-                    const dNext = DateUtil.parse(AppState.records[i+3].date);
-                    if (DateUtil.daysBetween(d3, dNext) >= 3) quitStreak3++;
-                }
+                const d3 = AppState.records[i+2].date;
+                if (recordDayGap(AppState.records[i].date, d3) === 2
+                    && recordDayGap(d3, AppState.records[i+3].date) >= 3) quitStreak3++;
             }
             if (quitStreak3 >= 2) {
                 htmlLines.push(`<li class="insight-item"><span class="insight-label">🔥 작심삼일 판독기:</span> "3일 기록 후 쉬는 패턴이 <strong>${quitStreak3}회</strong> 감지되었습니다. 4일차 고비를 넘기면 습관이 됩니다!"</li>`);
@@ -3973,7 +3972,7 @@
             if (recs.length < 2) return null;
             const avgW = recs.reduce((a,b) => a+b.weight, 0) / recs.length;
             const loss = MathUtil.diff(recs[0].weight, recs[recs.length-1].weight);
-            const days = DateUtil.daysBetween(DateUtil.parse(recs[0].date), DateUtil.parse(recs[recs.length-1].date)) || 1;
+            const days = recordDayGap(recs[0].date, recs[recs.length-1].date) || 1;
             const speed = loss / days * 7; 
             return { avgW, loss, speed };
         };
@@ -4039,7 +4038,7 @@
         const dayNames = ['일','월','화','수','목','금','토'];
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date).getDay();
+            const d = recordWeekday(AppState.records[i].date);
             if(AppState.records[i].weight < AppState.records[i-1].weight) winStats[d]++;
             totalStats[d]++;
         }
@@ -4070,7 +4069,7 @@
 
         for(let i=1; i<AppState.records.length; i++) {
             const diff = AppState.records[i].weight - AppState.records[i-1].weight;
-            const dayDiff = DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date));
+            const dayDiff = recordDayGap(AppState.records[i-1].date, AppState.records[i].date);
             
             if (dayDiff === 1 && diff > 0) {
                 currGainStreak++;
@@ -4333,7 +4332,7 @@
         if (rel.length < 2) return null;
         const first = rel[0];
         const last = rel[rel.length - 1];
-        const actualDays = Math.max(1, DateUtil.daysBetween(DateUtil.parse(first.date), DateUtil.parse(last.date)));
+        const actualDays = Math.max(1, recordDayGap(first.date, last.date));
         const changeKg = MathUtil.diff(last.weight, first.weight);
         const weeklyKg = changeKg / actualDays * 7;
         const percentWeekly = first.weight ? (weeklyKg / first.weight) * 100 : 0;
@@ -4342,8 +4341,8 @@
 
     function calcLinearTrend(records) {
         if (!records || records.length < 2) return null;
-        const firstDate = DateUtil.parse(records[0].date);
-        const xs = records.map(r => DateUtil.daysBetween(firstDate, DateUtil.parse(r.date)));
+        const firstDay = recordDay(records[0].date);
+        const xs = records.map(r => (recordDay(r.date) - firstDay) / 86400000);
         const ys = records.map(r => r.weight);
         const meanX = MathUtil.mean(xs);
         const meanY = MathUtil.mean(ys);
@@ -4385,12 +4384,13 @@
 
         // 요약 카드와 상세 보고서가 첫 기록일부터 오늘까지 같은 기간을 사용합니다.
         const recentAdherence = getRecentAdherence(getRecentRecordsByDays(30));
-        const gaps = [];
+        let maxGap = 0, totalGap = 0;
         for (let i = 1; i < AppState.records.length; i++) {
-            gaps.push(DateUtil.daysBetween(DateUtil.parse(AppState.records[i - 1].date), DateUtil.parse(AppState.records[i].date)));
+            const gap = recordDayGap(AppState.records[i - 1].date, AppState.records[i].date);
+            maxGap = Math.max(maxGap, gap);
+            totalGap += gap;
         }
-        const maxGap = gaps.length ? MathUtil.max(gaps) : 0;
-        const avgGap = gaps.length ? MathUtil.mean(gaps) : 0;
+        const avgGap = AppState.records.length > 1 ? totalGap / (AppState.records.length - 1) : 0;
         let quality = '보통';
         if (recentAdherence >= 80) quality = '매우 좋음';
         else if (recentAdherence >= 55) quality = '좋음';
@@ -4449,7 +4449,7 @@
             // 요일별 "하루 변화"는 바로 전날 기록이 있을 때만 계산합니다.
             // 기록 공백 전체의 체중 변화를 다음 기록의 요일 하나에 귀속하지 않습니다.
             if (!isNextCalendarDay(AppState.records[i - 1], AppState.records[i])) continue;
-            const day = DateUtil.parse(AppState.records[i].date).getDay();
+            const day = recordWeekday(AppState.records[i].date);
             const diff = AppState.records[i].weight - AppState.records[i - 1].weight;
             sum[day] += diff;
             total[day]++;
@@ -5199,7 +5199,7 @@
         const prev = AppState.records[AppState.records.length-2];
         const diff = MathUtil.diff(last.weight, prev.weight);
         if (!isNextCalendarDay(prev, last)) {
-            const elapsedDays = DateUtil.daysBetween(DateUtil.parse(prev.date), DateUtil.parse(last.date));
+            const elapsedDays = recordDayGap(prev.date, last.date);
             txtEl.innerText = `이전 기록(${prev.date}) 대비 ${diff > 0 ? '+' : ''}${diff}kg 변화했습니다. (${elapsedDays}일간 변화)`;
             return;
         }
@@ -5223,7 +5223,7 @@
 
         const first = recent[0];
         const last = recent[recent.length-1];
-        const days = DateUtil.daysBetween(DateUtil.parse(first.date), DateUtil.parse(last.date));
+        const days = recordDayGap(first.date, last.date);
         const totalDiff = MathUtil.diff(first.weight, last.weight);
         const avgRate = totalDiff / (days || 1); 
 
@@ -5655,7 +5655,7 @@
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
             const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
-            const day = DateUtil.parse(AppState.records[i].date).getDay();
+            const day = recordWeekday(AppState.records[i].date);
             sums[day] = MathUtil.add(sums[day], diff);
             counts[day]++;
         }
@@ -5813,7 +5813,7 @@
         
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date).getDay();
+            const d = recordWeekday(AppState.records[i].date);
             const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
             if(d === 0 || d === 6) weekendDeltas.push(diff);
             else weekdayDeltas.push(diff);
@@ -6145,7 +6145,7 @@
         
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-             const d = DateUtil.parse(AppState.records[i].date).getDay();
+             const d = recordWeekday(AppState.records[i].date);
              const diff = AppState.records[i-1].weight - AppState.records[i].weight; // Loss
              lossSum[d] += diff;
              count[d]++;
@@ -6685,7 +6685,7 @@
         if(recs.length >= 2) {
              const start = recs[0];
              const end = recs[recs.length-1];
-             const days = DateUtil.daysBetween(DateUtil.parse(start.date), DateUtil.parse(end.date));
+             const days = recordDayGap(start.date, end.date);
              if(days > 0) {
                  const loss = start.weight - end.weight;
                  const pct = (loss / start.weight) * 100;
@@ -6940,7 +6940,7 @@
         
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date).getDay();
+            const d = recordWeekday(AppState.records[i].date);
             const diff = AppState.records[i].weight - AppState.records[i-1].weight;
             totalCounts[d]++;
             if(diff > 0) gainCounts[d]++;
@@ -6963,6 +6963,16 @@
         
         const tbody = AppState.getEl('weekdayProbTableBody');
         if(tbody) tbody.innerHTML = html;
+    }
+
+    // 표에 표시할 다섯 건까지만 정렬합니다. 같은 순위 값은 먼저 입력된
+    // 기록을 앞에 두어 날짜 오름차순 원본의 안정 정렬과 일치시킵니다.
+    function insertTopFive(rows, entry) {
+        let i = rows.length;
+        while (i > 0 && rows[i - 1].rankValue > entry.rankValue) i--;
+        if (i >= 5) return;
+        if (rows.length === 5) rows.pop();
+        rows.splice(i, 0, entry);
     }
 
     function renderNewTables(maxStreak) {
@@ -6992,24 +7002,24 @@
         let zRows = [];
         Object.keys(zones).sort().reverse().forEach(z => {
             const d = zones[z];
-            const escapeTime = DateUtil.daysBetween(DateUtil.parse(d.startDate), DateUtil.parse(d.endDate));
+            const escapeTime = recordDayGap(d.startDate, d.endDate);
             zRows.push(`<tr><td>${z}kg대</td><td>${d.days}일</td><td>${escapeTime}일</td></tr>`);
         });
         AppState.getEl('zoneReportTableBody').innerHTML = zRows.join('');
 
-        const sprints = [];
+        const top5 = [];
         for(let i=0; i<AppState.records.length; i++) {
             const startW = AppState.records[i].weight;
             for(let j=i+1; j<Math.min(i+30, AppState.records.length); j++) {
                 if(startW - AppState.records[j].weight >= 1.0) {
-                    const days = DateUtil.daysBetween(DateUtil.parse(AppState.records[i].date), DateUtil.parse(AppState.records[j].date));
-                    sprints.push({ days, start: AppState.records[i].date, end: AppState.records[j].date, loss: startW - AppState.records[j].weight });
+                    const days = recordDayGap(AppState.records[i].date, AppState.records[j].date);
+                    if (top5.length < 5 || days < top5[4].rankValue) {
+                        insertTopFive(top5, { rankValue: days, days, start: AppState.records[i].date, end: AppState.records[j].date, loss: startW - AppState.records[j].weight });
+                    }
                     break; 
                 }
             }
         }
-        sprints.sort((a,b) => a.days - b.days);
-        const top5 = sprints.slice(0, 5);
         let sRows = top5.map((s, i) => `<tr><td>${i+1}위</td><td>${s.loss.toFixed(1)}kg</td><td>${s.days}일</td><td>${s.start}~${s.end}</td></tr>`);
         AppState.getEl('sprintTableBody').innerHTML = sRows.length ? sRows.join('') : '<tr><td colspan="4">데이터 부족</td></tr>';
 
@@ -7019,7 +7029,7 @@
         
         for(let i=1; i<AppState.records.length; i++) {
             if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
-            const d = DateUtil.parse(AppState.records[i].date).getDay();
+            const d = recordWeekday(AppState.records[i].date);
             const diff = AppState.records[i].weight - AppState.records[i-1].weight;
             dayTot[d]++;
             dayLoss[d] += diff;
@@ -7048,23 +7058,18 @@
     }
     
     function renderTop5Table(maxStreak) {
-        const drops = [], gains = [];
+        const topDrops = [], topGains = [];
         
         for(let i=1; i<AppState.records.length; i++) {
              if (!isNextCalendarDay(AppState.records[i-1], AppState.records[i])) continue;
              const diff = MathUtil.diff(AppState.records[i].weight, AppState.records[i-1].weight);
-             if(diff < 0) {
-                 drops.push({ date: AppState.records[i].date, val: diff });
-             } else if (diff > 0) {
-                 gains.push({ date: AppState.records[i].date, val: diff });
+             if (diff === 0) continue;
+             const rows = diff < 0 ? topDrops : topGains;
+             const rankValue = -Math.abs(diff);
+             if (rows.length < 5 || rankValue < rows[4].rankValue) {
+                 insertTopFive(rows, { rankValue, date: AppState.records[i].date, val: diff });
              }
         }
-        
-        drops.sort((a,b) => a.val - b.val);
-        gains.sort((a,b) => b.val - a.val); 
-        
-        const topDrops = drops.slice(0, 5);
-        const topGains = gains.slice(0, 5);
         
         let html = '';
         for(let i=0; i<5; i++) {
@@ -7533,12 +7538,12 @@
 
             const rem = s.current - AppState.settings.goal1;
             if(rem > 0 && AppState.records.length > 30) {
-                const totalDays = DateUtil.daysBetween(DateUtil.parse(AppState.records[0].date), DateUtil.parse(s.lastRec.date));
+                const totalDays = recordDayGap(AppState.records[0].date, s.lastRec.date);
                 const totalSpeed = (AppState.records[0].weight - s.current) / totalDays;
                 
                 const recentRec = AppState.records[AppState.records.length-15]; 
                 if(recentRec) {
-                    const recentDays = DateUtil.daysBetween(DateUtil.parse(recentRec.date), DateUtil.parse(s.lastRec.date));
+                    const recentDays = recordDayGap(recentRec.date, s.lastRec.date);
                     const recentSpeed = (recentRec.weight - s.current) / recentDays;
                     
                     if(totalSpeed > 0 && recentSpeed > 0) {
@@ -7579,7 +7584,7 @@
 
             for(let i=1; i<AppState.records.length; i++) {
                 if(AppState.records[i].weight === AppState.records[i-1].weight &&
-                   DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date)) === 1) {
+                   recordDayGap(AppState.records[i-1].date, AppState.records[i].date) === 1) {
                     flags.decalcomania = true; break;
                 }
             }
@@ -7588,7 +7593,7 @@
 
             for(let i=1; i<AppState.records.length; i++) {
                 if(AppState.records[i-1].weight - AppState.records[i].weight >= 1.0 && 
-                   DateUtil.daysBetween(DateUtil.parse(AppState.records[i-1].date), DateUtil.parse(AppState.records[i].date)) === 1) {
+                   recordDayGap(AppState.records[i-1].date, AppState.records[i].date) === 1) {
                     flags.gyroDrop = true; break;
                 }
             }
@@ -7601,7 +7606,7 @@
                 flags.palindrome = true;
             }
             
-            const totalDays = DateUtil.daysBetween(DateUtil.parse(AppState.records[0].date), DateUtil.parse(AppState.records[AppState.records.length-1].date)) + 1;
+            const totalDays = recordDayGap(AppState.records[0].date, AppState.records[AppState.records.length-1].date) + 1;
             if (totalDays === 100 || totalDays === 365 || totalDays === 1000) {
                 flags.anniversary = true;
             }

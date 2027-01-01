@@ -6,7 +6,7 @@ import {
     searchInput, showConfirm, compareNotes, firstSortedNoteId, showToast
 } from './components.js';
 import { saveCurrentNoteIfChanged, finishPendingRename, toYYYYMMDD, getNotesForDate } from './itemActions.js';
-import { clearSortedNotesCache, filterNotesBySearch } from './renderer.js';
+import { filterNotesBySearch } from './renderer.js';
 
 
 let searchDebounceTimer;
@@ -41,7 +41,7 @@ export const confirmNavigation = async () => {
 
 // 저장/이름 변경을 기다리는 사이 현재 목록이 바뀔 수 있으므로,
 // 실제로 현재 화면에 속한 항목인지 마지막 순간에 다시 확인합니다.
-// 휴지통은 노트와 폴더를 같은 목록에 표시하므로 findNote()만으로 검사하지 않습니다.
+// 휴지통은 노트와 폴더를 같은 목록에 표시하므로 최상위 휴지통 노트인지도 검사합니다.
 const isSelectableItemInCurrentView = (itemId) => {
     if (itemId === null || itemId === undefined) return true;
 
@@ -55,6 +55,11 @@ const isSelectableItemInCurrentView = (itemId) => {
     // 이 함수를 다시 호출하므로 이전 폴더의 위치를 그대로 신뢰하지 않습니다.
     const entry = state.noteMap.get(normalizedId);
     const { ALL, RECENT, FAVORITES } = CONSTANTS.VIRTUAL_FOLDERS;
+    // findNote의 휴지통 색인은 최상위 노트만 반환합니다. 같은 선택을 저장
+    // 전후에 재확인하되 폴더까지 섞인 배열을 매번 다시 훑지 않습니다.
+    if (state.activeFolderId === CONSTANTS.VIRTUAL_FOLDERS.TRASH.id) {
+        return findNote(normalizedId).isInTrash;
+    }
     if (entry && (state.activeFolderId === ALL.id || state.activeFolderId === RECENT.id)) return true;
     if (entry && state.activeFolderId === FAVORITES.id) return state.favorites.has(normalizedId);
     if (entry && entry.folderId === state.activeFolderId
@@ -239,7 +244,7 @@ const handleSearch = (searchTerm) => {
     if (searchTerm) {
         nextActiveNoteId = pickNoteInView(filterNotesBySearch(sourceNotes, searchTerm), displayFolder);
     } else {
-        clearSortedNotesCache();
+        // 다음 렌더가 빈 검색어로 필터 캐시를 정리합니다. 그때까지 기존 행을 재사용할 수 있게 둡니다.
         nextActiveNoteId = pickNoteInView(sourceNotes, displayFolder, state.preSearchActiveNoteId,
             state.dateFilter ? null : state.lastActiveNotePerFolder[state.activeFolderId]);
         newState.preSearchActiveNoteId = null;

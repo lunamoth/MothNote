@@ -2481,6 +2481,18 @@
     // 화면을 열기 전에는 UI 이벤트·주기 갱신·차트/효과를 시작하지 않습니다.
     const weatherPreloads = new Map();
     let preparingWeatherPage = false;
+    let preparedComparison = null;
+    let preparedDetail = null;
+    let preloadCleanupTimer = null;
+    function takeWeatherPreload(key) {
+        const entry = weatherPreloads.get(key);
+        if (entry) weatherPreloads.delete(key);
+        if (!weatherPreloads.size && preloadCleanupTimer !== null) {
+            clearTimeout(preloadCleanupTimer);
+            preloadCleanupTimer = null;
+        }
+        return entry;
+    }
     function stageWeatherData(key, task) {
         const existing = weatherPreloads.get(key);
         if (existing) return existing.promise;
@@ -2495,8 +2507,7 @@
         return entry.promise;
     }
     async function consumeWeatherData(key, signal, task, force = false, usable = () => true) {
-        const entry = weatherPreloads.get(key);
-        if (entry) weatherPreloads.delete(key);
+        const entry = takeWeatherPreload(key);
         if (!entry || force || Date.now() < entry.startedAt || Date.now() - entry.startedAt > 30000) {
             entry?.controller.abort();
             if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
@@ -2519,16 +2530,15 @@
         return task(signal);
     }
     function discardWeatherData(key) {
-        const entry = weatherPreloads.get(key);
-        if (!entry) return;
-        weatherPreloads.delete(key);
-        entry.controller.abort();
+        takeWeatherPreload(key)?.controller.abort();
     }
     function clearUnusedWeatherPreloads() {
         for (const key of weatherPreloads.keys()) discardWeatherData(key);
     }
     function abortWeatherPreloads() {
         preparingWeatherPage = false;
+        preparedComparison = null;
+        preparedDetail = null;
         preparedForecast?.controller.abort();
         preparedForecast = null;
         clearUnusedWeatherPreloads();
@@ -3856,18 +3866,39 @@
 
 
         function readCache() {
+          const prepared = preparedComparison;
+          preparedComparison = null;
           try {
-            const entry = JSON.parse(localStorage.getItem(cacheKey));
-            if (entry) updateBundle(unpack(entry, "cache"));
+            const raw = localStorage.getItem(cacheKey);
+            // 같은 프레임에서 확인한 원문일 때만 시간대·일광절약시간 계산을 인계합니다.
+            // 다른 탭이 바꾼 값이나 미래 시각은 원래의 전체 검사를 거칩니다.
+            if (prepared && prepared.raw === raw && prepared.bundle.at <= Date.now()) {
+              updateBundle(prepared.bundle);
+              return;
+            }
+            const entry = JSON.parse(raw);
+            if (!entry) return;
+            const next = unpack(entry, "cache");
+            if (prefetchOnly) preparedComparison = { raw, bundle: next };
+            updateBundle(next);
           } catch { /* Damaged or unavailable storage does not block live weather. */ }
         }
-        function saveCache(record) {
+        function saveCache(record, next) {
           try {
             trimLocationCaches(cachePrefix, cacheKey);
             let existing;
             try { existing = JSON.parse(localStorage.getItem(cacheKey)); } catch { /* Replace damaged data. */ }
             if (existing?.lat === LAT && existing?.lon === LON && existing.at > record.at && existing.at <= Date.now()) return true;
-            localStorage.setItem(cacheKey, JSON.stringify(record));
+            const raw = JSON.stringify(record);
+            localStorage.setItem(cacheKey, raw);
+            if (prefetchOnly && preparingWeatherPage) {
+              // 이미 저장한 응답은 클릭 후 캐시에서 읽었을 때와 같은 안내 문구를 씁니다.
+              const pairs = {};
+              for (const [name, pair] of Object.entries(next.pairs)) {
+                pairs[name] = pair && { ...pair, source: "cache" };
+              }
+              preparedComparison = { raw, bundle: { ...next, source: "cache", pairs } };
+            }
             return true;
           } catch { return false; /* Current weather still renders when the cache is full. */ }
         }
@@ -3908,7 +3939,7 @@
             if (controller !== pending) return;
             updateBundle(next);
             requestDate = next.date;
-            if (!saved) saveCache(record);
+            if (!saved) saveCache(record, next);
           } catch (error) {
             if (controller !== pending) return;
             fetchError = error.message === "RATE_LIMIT" ? "날씨 서버의 요청 한도에 도달했습니다. 잠시 후 다시 시도해 주세요."
@@ -3957,7 +3988,7 @@
           if (bundle && now - bundle.at >= 0 && now - bundle.at < INTERVAL && bundle.date === localMoment(now, bundle.clock).date) return;
           void stageWeatherData("comparison", async signal => {
             const result = await fetchComparisonRecord(signal);
-            if (!signal.aborted && result.next.date === localMoment(Date.now(), result.next.clock).date) result.saved = saveCache(result.record);
+            if (!signal.aborted && result.next.date === localMoment(Date.now(), result.next.clock).date) result.saved = saveCache(result.record, result.next);
             return result;
           });
           return;
@@ -4748,7 +4779,7 @@
      const hourOf=t=>Number(t.slice(11,13));
      // Shift the calendar date by one day
      // without relying on the computer's local timezone.
-     const previousTime=t=>new Date(Date.parse(dateOf(t)+'T00:00:00Z')-86400000).toISOString().slice(0,10)+t.slice(10);
+     const previousDate=d=>new Date(Date.parse(d+'T00:00:00Z')-86400000).toISOString().slice(0,10);
      const niceDate=d=>d.slice(5).replace('-','.');
      const dayObj=d=>new Date(d+'T12:00:00Z');
      const weekday=d=>weekdays[(dayObj(d).getUTCDay())];
@@ -4822,11 +4853,15 @@
       if(!data.hourly.time.some((t,i)=>dateOf(t)===today&&HOURLY.some(field=>field!=='is_day'&&finite(data.hourly[field]?.[i]))))throw Error('현재 날짜의 시간별 예보 자료가 없습니다.');
       return {formatter,today,days};
      }
-     function saveDetailedRecord(data,at){
+     function saveDetailedRecord(data,at,validated=null){
       try{
        let old=null;
        try{old=JSON.parse(localStorage.getItem(CACHE)||'null')}catch{}
-       if(!(old?.at>at&&old.at<=Date.now()))localStorage.setItem(CACHE,JSON.stringify({data,at,lat:LAT,lon:LON}));
+       if(!(old?.at>at&&old.at<=Date.now())){
+        const record={data,at,lat:LAT,lon:LON},raw=JSON.stringify(record);
+        localStorage.setItem(CACHE,raw);
+        if(validated&&preparingWeatherPage)preparedDetail={raw,record,validated};
+       }
        trimLocationCaches(CACHE_PREFIX,CACHE);
        return true;
       }catch{return false}
@@ -4840,12 +4875,16 @@
      if(prefetchOnly){
       const candidate=readInitialForecastCache();
       if(candidate&&Date.now()-candidate.at<forecastInterval){
-       try{validateForToday(candidate.data);return null}catch{}
+       try{
+        const validated=validateForToday(candidate.data);
+        preparedDetail={raw:candidate.raw,record:candidate.record,validated};
+        return null;
+       }catch{}
       }
       void stageWeatherData('detailed',async signal=>{
        const record=await requestDetailedData(signal);
-       validateForToday(record.data);
-       if(!signal.aborted)record.saved=saveDetailedRecord(record.data,record.at);
+       const validated=validateForToday(record.data);
+       if(!signal.aborted)record.saved=saveDetailedRecord(record.data,record.at,validated);
        return record;
       });
       return null;
@@ -4857,10 +4896,11 @@
      function hoursFor(date){
       if(hourRowsByDate.has(date))return hourRowsByDate.get(date);
       const h=state.data.hourly;
+      const previous=previousDate(date);
       const list=(hourIndicesByDate.get(date)||[]).map(i=>{
        const t=h.time[i],item={t,index:i,hour:hourOf(t)};
        for(const k of HOURLY)item[k]=finite(h[k]?.[i])?h[k][i]:null;
-       item.previous_temperature_2m=state.temperatureByTime.get(previousTime(t))??null;
+       item.previous_temperature_2m=state.temperatureByTime.get(previous+t.slice(10))??null;
        return item;
       });
       hourRowsByDate.set(date,list);
@@ -4920,8 +4960,12 @@
        // 일별 최고·최저가 모두 존재하면 시간별 행을 구성하거나 배열을 순회할 필요가 없습니다.
        const a=dailyVal(d,'temperature_2m_min'),b=dailyVal(d,'temperature_2m_max');
        if(finite(a)&&finite(b))return {min:a,max:b};
-       const h=hoursFor(d).map(x=>x.temperature_2m).filter(finite);
-       return {min:finite(a)?a:h.length?Math.min(...h):null,max:finite(b)?b:h.length?Math.max(...h):null}
+       let low=Infinity,high=-Infinity;
+       for(const i of hourIndicesByDate.get(d)||[]){
+        const v=state.data.hourly.temperature_2m?.[i];
+        if(finite(v)){low=Math.min(low,v);high=Math.max(high,v)}
+       }
+       return {min:finite(a)?a:finite(low)?low:null,max:finite(b)?b:finite(high)?high:null}
      }
      function periodPrecipitationProbability(hourly, date, startHour) {
       const start = date + 'T' + String(startHour).padStart(2, '0') + ':00';
@@ -4931,8 +4975,7 @@
       const values = hourly.precipitation_probability.slice(index, index + hours);
       return values.every(value => finite(value) && value >= 0 && value <= 100) ? Math.max(...values) : null;
      }
-     function representative(hours){
-      const codes=new Map();for(const h of hours){if(finite(h.weather_code))codes.set(h.weather_code,(codes.get(h.weather_code)||0)+1)}
+     function representative(codes){
       // 최빈값만 필요하므로 전체 정렬과 entries 배열을 만들지 않습니다.
       // 기존 동률 우선순위(큰 날씨 코드)도 그대로 유지합니다.
       let best=null,bestCount=0;
@@ -4955,8 +4998,9 @@
       return previous.timezone===next.timezone&&sameColumns(previous.daily,next.daily,DAILY)
        &&sameColumns(previous.hourly,next.hourly,HOURLY);
      }
-     function applyData(data,at){
-      const {formatter,days}=validateForToday(data);
+     function applyData(data,at,validated=null){
+      const {formatter,days}=validated&&validated.today===validated.formatter.format(new Date()).slice(0,10)
+       ?validated:validateForToday(data);
       const hourly = data.hourly;
       zone=data.timezone;localClock=formatter;
       $('locationInfo').textContent='설정 위치 기준 · 10일 예보 · 현지 시간대 '+zone;
@@ -4976,11 +5020,15 @@
      let pending=null,lastAttempt=0,detailController=null;
      let firstLoad=true,previewed=false;
      function readInitialForecastCache(){
+      const staged=preparedDetail;
+      preparedDetail=null;
       try{
-       const c=JSON.parse(localStorage.getItem(CACHE)||'null'),now=Date.now();
+       const raw=localStorage.getItem(CACHE)||'null',same=staged&&staged.raw===raw;
+       const c=same?staged.record:JSON.parse(raw),now=Date.now();
        if(!c||c.lat!==LAT||c.lon!==LON||!finite(c.at)||c.at<=0||c.at>now||now-c.at>=WEATHER_PREVIEW_MAX_AGE||!c.data)return null;
        const today=getWeatherLocalDate(now,c.data.timezone);
-       return today&&today===getWeatherLocalDate(c.at,c.data.timezone)?c:null;
+       if(!today||today!==getWeatherLocalDate(c.at,c.data.timezone))return null;
+       return {data:c.data,at:c.at,raw,record:c,validated:same?staged.validated:null};
       }catch{return null}
      }
      function previewIfPending(candidate){
@@ -4988,7 +5036,7 @@
       try{
        const c=candidate||readInitialForecastCache();
        if(!c)return;
-       applyData(c.data,c.at);
+       applyData(c.data,c.at,c.validated);
        previewed=true;
        showStatus('warn','저장 예보 · '+stamp(c.at)+' (현지 시각) · 갱신 중…');
       }catch{ /* 저장 자료를 읽지 못해도 진행 중인 요청을 유지합니다. */ }
@@ -4999,7 +5047,7 @@
       const now=Date.now(),candidate=firstLoad&&force!==true?readInitialForecastCache():null;
       if(candidate&&now-candidate.at<forecastInterval){
        try{
-        applyData(candidate.data,candidate.at);
+        applyData(candidate.data,candidate.at,candidate.validated);
         showStatus('ok','업데이트 '+stamp(candidate.at)+' (현지 시각)');
         notice('');lastAttempt=candidate.at;firstLoad=false;discardWeatherData('detailed');updateControls();
         return Promise.resolve();
@@ -5045,8 +5093,15 @@
        const today=todayLocal();
        const temperaturesByDate=new Map(state.days.map(d=>[d,dayTemps(d)]));
        const periodsByDate=new Map(state.days.map(d=>{
-        const hours=hoursFor(d),am=[],pm=[];
-        for(const h of hours){if(h.hour<12)am.push(h);else if(h.hour>=12)pm.push(h)}
+        // 일별 카드는 원본 열에서 코드 빈도만 구합니다. 9개 항목과 전날 기온을
+        // 포함한 시간별 행은 아래 상세 표·그래프가 실제로 연 날짜만 만듭니다.
+        const hourly=state.data.hourly,am=new Map(),pm=new Map();
+        for(const i of hourIndicesByDate.get(d)||[]){
+         const code=hourly.weather_code?.[i];
+         if(!finite(code))continue;
+         const counts=hourOf(hourly.time[i])<12?am:pm;
+         counts.set(code,(counts.get(code)||0)+1);
+        }
         return[d,[representative(am),representative(pm)]];
        }));
        const needsLongWeather=state.days.some(d=>periodsByDate.get(d).some(code=>wxName(code).split(/\s+/).length>=3));
@@ -5950,7 +6005,7 @@
         monthlyWeather = createMonthlyWeather();
         initialize();
         // 이미 정상 화면에 인계되지 않은 자료를 무기한 보관하지 않습니다.
-        if (weatherPreloads.size) setTimeout(clearUnusedWeatherPreloads, 30000);
+        if (weatherPreloads.size) preloadCleanupTimer = setTimeout(clearUnusedWeatherPreloads, 30000);
     }
 
     if (frame?.id === 'weather-iframe' && frame.dataset.weatherPending) {
