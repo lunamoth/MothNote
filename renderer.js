@@ -594,10 +594,10 @@ const updateCalendarSelection = () => {
     const calendarGrid = document.getElementById('calendar-grid');
     if (calendarGrid) {
         const activeDateEl = calendarGrid.querySelector('.active-date');
+        const dateStr=state.dateFilter ? toYYYYMMDD(state.dateFilter) : null;
+        if (activeDateEl && activeDateEl.dataset.date===dateStr) return;
         if (activeDateEl) activeDateEl.classList.remove('active-date');
-
-        if (state.dateFilter) {
-            const dateStr = toYYYYMMDD(state.dateFilter);
+        if (dateStr) {
             const targetCell = calendarGrid.querySelector(`.date-cell[data-date="${dateStr}"]`);
             if (targetCell) targetCell.classList.add('active-date');
         }
@@ -925,13 +925,10 @@ export const renderEditor = async () => {
     const markdownToggleBtn = document.getElementById('markdown-toggle-btn');
     if (markdownToggleBtn) {
         markdownToggleBtn.style.display = activeNote ? 'flex' : 'none';
-        if (state.isMarkdownView) {
-            markdownToggleBtn.textContent = '✏️';
-            markdownToggleBtn.title = '✏️ 편집 모드로 전환';
-        } else {
-            markdownToggleBtn.textContent = 'Ⓜ️';
-            markdownToggleBtn.title = 'Ⓜ️ 마크다운 미리보기';
-        }
+        const toggleText=state.isMarkdownView ? '✏️' : 'Ⓜ️';
+        const toggleTitle=state.isMarkdownView ? '✏️ 편집 모드로 전환' : 'Ⓜ️ 마크다운 미리보기';
+        if (markdownToggleBtn.textContent!==toggleText) markdownToggleBtn.textContent=toggleText;
+        if (markdownToggleBtn.title!==toggleTitle) markdownToggleBtn.title=toggleTitle;
     }
 
     if (!activeNote) {

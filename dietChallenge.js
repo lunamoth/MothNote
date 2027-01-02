@@ -6431,8 +6431,11 @@
         });
         
         const uniqueMonths = [...new Set(scatterData.map(d => d.x))].sort();
+        // 정렬된 월의 위치를 한 번 색인합니다. 점마다 전체 월 목록을 찾지 않습니다.
+        // 월 순서·난수 호출 순서·차트 좌표는 종전과 동일합니다.
+        const monthIndices = new Map(uniqueMonths.map((month,index)=>[month,index]));
         const mappedData = scatterData.map(d => {
-            const idx = uniqueMonths.indexOf(d.x);
+            const idx = monthIndices.get(d.x);
             const jitter = (Math.random() - 0.5) * 0.6;
             return { x: idx + jitter, y: d.y, month: d.x };
         });

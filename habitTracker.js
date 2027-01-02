@@ -2242,6 +2242,9 @@ document.addEventListener('DOMContentLoaded', () => {
             }
             let hasValidLog = false;
             for (const dateStr of logKeys ?? Object.keys(habit.logs)) {
+                // 지정 기간은 완료된 로그만 차감합니다. 시작일 없는 통계는
+                // 미완료 로그의 유효성도 반환 규칙에 영향을 주므로 기존 검증을 유지합니다.
+                if (startDate && !this.isHabitCompletedOn(habit,dateStr)) continue;
                 if (fixedWidth && dateStr.length === 10 && (dateStr < firstKey || dateStr > lastKey)) continue;
                 const logDate = this.parseDateString(dateStr);
                 if (Number.isNaN(logDate.getTime()) || this.getDateString(logDate) !== dateStr
@@ -2698,13 +2701,13 @@ document.addEventListener('DOMContentLoaded', () => {
                 // 가능한 날짜 전체가 아니라 실제 로그만 순회합니다. 따라서 실행 시간은
                 // 백업의 달력 범위가 아닌 습관 수와 기록 수에 비례합니다.
                 Object.keys(habit.logs).forEach(dateString => {
+                    if (!this.isHabitCompletedOn(habit,dateString)) return;
                     const logDate = this.parseDateString(dateString);
                     if (Number.isNaN(logDate.getTime())
                         || this.getDateString(logDate) !== dateString
                         || logDate < createdDate
                         || logDate > today
-                        || !this.isHabitCountableOnDate(habit, logDate)
-                        || !this.isHabitCompletedOn(habit, dateString)) {
+                        || !this.isHabitCountableOnDate(habit, logDate)) {
                         return;
                     }
                     completed[logDate.getDay()]++;

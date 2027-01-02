@@ -1,3 +1,6 @@
+import { CURRENT_WEATHER_WMO, CURRENT_WEATHER_FIELDS, CURRENT_WEATHER_FRESH_MS, CURRENT_WEATHER_FULL_CACHE,
+    currentWeatherDetails, currentWeatherTimeLabel, formatCurrentTemperature, currentWeatherIsFresh, makeCurrentWeatherRecord,
+    readCurrentWeather, publishCurrentWeather, observeCurrentWeather, currentWeatherFingerprint, compareCurrentWeather, notifyCurrentWeatherFailure, withWeatherRequestLock, withCurrentWeatherCoverage } from './state.js';
 (function WeatherApp() {
     'use strict';
 
@@ -10,11 +13,11 @@
         PARTICLE_DENSITY_RAIN_DIVISOR: 18000,
         MAX_PARTICLES: 250,
         MODAL_ACTIVE_CLASS: 'active',
-        REFRESH_INTERVAL_MINUTES: 60,
+        REFRESH_INTERVAL_MINUTES: CURRENT_WEATHER_FRESH_MS / 60000,
         REQUEST_TIMEOUT_MS: 15 * 1000,
-        WEATHER_DETAIL_CACHE_KEY: 'weather_detail_cache_v8_trend_precip_priority_notice_fit',
+        WEATHER_DETAIL_CACHE_KEY: CURRENT_WEATHER_FULL_CACHE,
         AIR_QUALITY_CACHE_KEY: 'air_quality_cache_v4',
-        WMO_MAP: {0:{description:"맑음",icon:"☀️",effect:null},1:{description:"대체로 맑음",icon:"🌤️",effect:null},2:{description:"부분적 흐림",icon:"🌥️",effect:null},3:{description:"흐림",icon:"☁️",effect:null},45:{description:"안개",icon:"🌫️",effect:null},48:{description:"서리 안개",icon:"🌫️❄️",effect:null},51:{description:"가벼운 가랑비",icon:"💧",effect:"rain"},53:{description:"보통 가랑비",icon:"💧",effect:"rain"},55:{description:"강한 가랑비",icon:"💧",effect:"rain"},56:{description:"가벼운 어는 가랑비",icon:"🥶💧",effect:"rain_snow"},57:{description:"강한 어는 가랑비",icon:"🥶💧",effect:"rain_snow"},61:{description:"가벼운 비",icon:"🌧️",effect:"rain"},63:{description:"보통 비",icon:"🌧️",effect:"rain"},65:{description:"강한 비",icon:"🌧️",effect:"rain"},66:{description:"가벼운 어는 비",icon:"🥶🌧️",effect:"rain_snow"},67:{description:"강한 어는 비",icon:"🥶🌧️",effect:"rain_snow"},71:{description:"가벼운 눈",icon:"❄️",effect:"snow"},73:{description:"보통 눈",icon:"❄️",effect:"snow"},75:{description:"강한 눈",icon:"❄️",effect:"snow"},77:{description:"싸락눈",icon:"❄️",effect:"snow"},80:{description:"가벼운 소나기",icon:"🌦️",effect:"rain"},81:{description:"보통 소나기",icon:"🌦️",effect:"rain"},82:{description:"강한 소나기",icon:"⛈️",effect:"rain"},85:{description:"가벼운 소낙눈",icon:"🌨️",effect:"snow"},86:{description:"강한 소낙눈",icon:"🌨️",effect:"snow"},95:{description:"뇌우",icon:"⛈️",effect:"rain"},96:{description:"가벼운 우박 동반 뇌우",icon:"⛈️🧊",effect:"rain"},97:{description:"강한 뇌우",icon:"⛈️",effect:"rain"},99:{description:"강한 우박 동반 뇌우",icon:"⛈️🧊",effect:"rain"}},
+        WMO_MAP: CURRENT_WEATHER_WMO,
         // [수정] WHO 기준으로 미세먼지 등급 기준을 변경합니다.
         AQI_WHO_STANDARDS: {
             pm2_5: [
@@ -502,21 +505,8 @@
         });
     }
 
-    function getWeatherDetails(wmoCode, isDay = true) {
-        const normalizedCode = toFiniteNumber(wmoCode);
-        if (normalizedCode === null) {
-            return { description: '정보 없음', icon: '❓', effect: null };
-        }
-        const details = CONFIG.WMO_MAP[normalizedCode];
-        if (details) {
-            let icon = details.icon;
-            if (!isDay) {
-                if (normalizedCode === 0) icon = "🌙";
-                else if (normalizedCode === 1) icon = "☁️🌙";
-            }
-            return { ...details, icon };
-        }
-        return { description: `코드 ${normalizedCode}`, icon: "❓", effect: null };
+    function getWeatherDetails(code, isDay = true) {
+        return currentWeatherDetails(code,isDay);
     }
 
     // API의 오프셋 없는 ISO 시각은 조회 위치의 벽시계 시각입니다.
@@ -1092,7 +1082,16 @@
 
     // 강수 시간대와 같은 구간을 사용합니다. 정각 사이에서 시작하면 마지막
     // 한 시간도 일부 겹칩니다. 확률·양·기상 코드 중 하나만 있어도 신호를 보존합니다.
+    // 한 현재값과 예보 응답의 같은 시간 범위는 브리핑·옷차림에서 공유합니다.
+    const forecastSignalsByCurrent = new WeakMap();
     function getForecastSignals(current, hourly, hours) {
+        const canCache = current !== null && typeof current === 'object';
+        let ranges = canCache ? forecastSignalsByCurrent.get(current) : null;
+        if (ranges && ranges.hourly === hourly && ranges.values.has(hours)) return ranges.values.get(hours);
+        if (canCache && (!ranges || ranges.hourly !== hourly)) {
+            ranges = {hourly, values:new Map()};
+            forecastSignalsByCurrent.set(current,ranges);
+        }
         let { code, snow, wet } = readPrecipitation(key => toFiniteNumber(
             key === 'weather_code' ? current?.weather_code ?? current?.weathercode : current?.[key]
         ));
@@ -1106,15 +1105,22 @@
         const now = parseWeatherWallTime(current?.time);
         const end = now + hours * 3600000;
         if (Number.isFinite(now) && Array.isArray(hourly?.time)) {
-            hourly.time.forEach((time, index) => {
-                const t = parseWeatherWallTime(time);
+            // 정시 간격이 검증된 시계열은 실제 겹치는 범위만 순회합니다.
+            // 누락·중복·DST 등 불규칙 시각은 기존 전체 순회 순서로 처리합니다.
+            const origin = regularHourOrigin(hourly.time);
+            const step = 3600000;
+            const from = origin === null ? 0 : Math.max(0,Math.ceil((now-origin)/step));
+            const to = origin === null ? hourly.time.length
+                : Math.min(hourly.time.length,Math.ceil((end+step-origin)/step));
+            for (let index=from;index<to;index++) {
+                const t = origin === null ? parseWeatherWallTime(hourly.time[index]) : origin+index*step;
                 const value = key => toFiniteNumber(getHourlyValue(hourly, key, index));
                 // 풍속은 해당 시각의 값이고 돌풍은 그 시각에 끝나는 한 시간의 최댓값입니다.
                 if (t >= now && t < end) {
                     const wind = value('wind_speed_10m');
                     if (wind !== null && (peakWind === null || wind > peakWind)) peakWind = wind;
                 }
-                if (!(t > now && t - 3600000 < end)) return;
+                if (!(t > now && t - 3600000 < end)) continue;
                 const gust = value('wind_gusts_10m');
                 if (gust !== null && (peakGust === null || gust > peakGust)) peakGust = gust;
                 const rain = value('precipitation');
@@ -1131,10 +1137,13 @@
                 const uv = value('uv_index');
                 if (chance !== null && (probability === null || chance > probability)) probability = chance;
                 if (uv !== null && (peakUv === null || uv > peakUv)) peakUv = uv;
-            });
+            }
         }
-        const rainSum = rainByHour.size ? [...rainByHour.values()].reduce((sum, mm) => sum + mm, 0) : null;
-        return { snow, wet, severeCode, probability, peakUv, peakGust, peakWind, rainSum, partialRainHours };
+        let rainSum = rainByHour.size ? 0 : null;
+        for (const mm of rainByHour.values()) rainSum += mm;
+        const result = { snow, wet, severeCode, probability, peakUv, peakGust, peakWind, rainSum, partialRainHours };
+        if (ranges && ranges.values.size < 8) ranges.values.set(hours,result);
+        return result;
     }
 
     function getOutdoorPrecipitationWarning(peakProbability, hasPrecipitation) {
@@ -1287,11 +1296,17 @@
         if (!Number.isFinite(referenceTime)) return null;
         let currentIndex = -1;
         let latestTime = -Infinity;
-        for (let index = 0; index < hourly.time.length; index += 1) {
-            const timestamp = parseWeatherWallTime(hourly.time[index]);
-            if (Number.isFinite(timestamp) && timestamp <= referenceTime && timestamp > latestTime) {
-                currentIndex = index;
-                latestTime = timestamp;
+        const origin = regularHourOrigin(hourly.time);
+        if (origin !== null) {
+            currentIndex = Math.min(hourly.time.length-1,Math.floor((referenceTime-origin)/3600000));
+            if (currentIndex >= 0) latestTime = origin+currentIndex*3600000;
+        } else {
+            for (let index = 0; index < hourly.time.length; index += 1) {
+                const timestamp = parseWeatherWallTime(hourly.time[index]);
+                if (Number.isFinite(timestamp) && timestamp <= referenceTime && timestamp > latestTime) {
+                    currentIndex = index;
+                    latestTime = timestamp;
+                }
             }
         }
         const start = currentIndex - hours + 1;
@@ -2015,7 +2030,8 @@
 
         const weatherDetails = getWeatherDetails(current.weathercode, current.is_day === 1);
         DOM.currentWeatherIcon.textContent = weatherDetails.icon;
-        DOM.currentTemp.textContent = formatWithUnit(current.temperature, 0, '°C', 'N/A');
+        const temperature=formatCurrentTemperature(current.temperature_2m ?? current.temperature);
+        DOM.currentTemp.textContent = temperature === null ? 'N/A' : temperature+'°C';
         DOM.currentWeatherDesc.textContent = weatherDetails.description;
         if (DOM.currentWindSpeed) DOM.currentWindSpeed.textContent = formatWithUnit(current.windspeed, 1, ' km/h', 'N/A');
         if (DOM.currentWindDir) DOM.currentWindDir.textContent = degreesToCardinal(toFiniteNumber(current.winddirection));
@@ -2546,13 +2562,21 @@
 
     // 실제 수신 시각과 좌표를 검증하여 기존 기본 캐시에 저장합니다.
     function savePreparedWeather(key, result, signal) {
-        const at = Date.now();
-        if (signal.aborted || !isWeatherCacheForLocalToday(result.data, at)) return { ...result, at };
+        const at = result.at ?? Date.now();
+        if (signal?.aborted || !isWeatherCacheForLocalToday(result.data, at)) return { ...result, at };
         try {
             let old = null;
             try { old = JSON.parse(localStorage.getItem(key) || 'null'); } catch {}
-            if (!(old?.lat === LAT && old?.lon === LON && old.timestamp > at && old.timestamp <= Date.now())) {
-                const record = { timestamp: at, lat: LAT, lon: LON, data: result.data };
+            const sameLocation=old?.lat===LAT && old?.lon===LON && old.timestamp<=Date.now();
+            const oldCurrent=sameLocation && key===CONFIG.WEATHER_DETAIL_CACHE_KEY
+                ? makeCurrentWeatherRecord(old.data,LAT,LON,old.timestamp,'detail',old.requestedAt??old.timestamp) : null;
+            const nextCurrent=key===CONFIG.WEATHER_DETAIL_CACHE_KEY
+                ? makeCurrentWeatherRecord(result.data,LAT,LON,at,'detail',result.requestedAt??at) : null;
+            if (oldCurrent && nextCurrent && compareCurrentWeather(oldCurrent,nextCurrent)>0
+                && isWeatherCacheForLocalToday(old.data,Date.now()) && isWeatherCachePayloadValid(old.data))
+                return {...result,data:old.data,at:old.timestamp,requestedAt:old.requestedAt??old.timestamp,saved:true,cache:old};
+            if (!(sameLocation && old.timestamp > at)) {
+                const record = { timestamp: at, lat: LAT, lon: LON, data: result.data, ...(result.requestedAt ? {requestedAt:result.requestedAt} : {}) };
                 const raw = JSON.stringify(record);
                 localStorage.setItem(key, raw);
                 return { ...result, at, saved: true, cache: { ...record, raw } };
@@ -2570,9 +2594,9 @@
             prepared.weather = readFreshWeatherCache(CONFIG.WEATHER_DETAIL_CACHE_KEY, now, isWeatherCachePayloadValid, null, true, WEATHER_PREVIEW_MAX_AGE);
             prepared.air = readFreshWeatherCache(CONFIG.AIR_QUALITY_CACHE_KEY, now, isAirQualityCachePayloadValid, null, true, WEATHER_PREVIEW_MAX_AGE);
         } catch { /* 저장소가 차단되어도 네트워크 경로는 유지합니다. */ }
-        if (!prepared.weather || now - prepared.weather.timestamp >= WEATHER_FRESH_AGE) {
-            prepared.weatherPromise = fetchWeatherData(false, controller.signal)
-                .then(result => direct === true ? { ...result, at: Date.now() } : savePreparedWeather(CONFIG.WEATHER_DETAIL_CACHE_KEY, result, controller.signal));
+        if (prepared.weather) publishDetailCurrent(prepared.weather.data,prepared.weather.timestamp,prepared.weather.requestedAt ?? prepared.weather.timestamp);
+        if (!prepared.weather || now - prepared.weather.timestamp >= WEATHER_FRESH_AGE || !currentWeatherIsFresh(readCurrentWeather(LAT,LON),now)) {
+            prepared.weatherPromise = fetchWeatherData(false, controller.signal);
             prepared.weatherPromise.catch(() => {});
         }
         if (!prepared.air || now - prepared.air.timestamp >= WEATHER_FRESH_AGE) {
@@ -2820,7 +2844,16 @@
         effect.animationFrameId = null;
         if (document.hidden || !effect.particles.length) return;
         weatherEffectsCtx.clearRect(0, 0, DOM.weatherEffectsCanvas.width, DOM.weatherEffectsCanvas.height);
-        effect.particles.forEach(p => { p.update(); p.draw(); });
+        const {width,height} = DOM.weatherEffectsCanvas;
+        for (const p of effect.particles) {
+            p.update();
+            // 가시 픽셀을 만들 수 없는 입자는 Canvas 경로/스타일 호출만 생략합니다.
+            // 입자의 위치·속도·개수·난수 갱신은 모두 그대로이며 경계 AA 여유도 둡니다.
+            const pad=p.type==='snow' ? p.radius+2 : 2;
+            const bottom=p.type==='rain' ? p.y+p.length : p.y+pad;
+            if (p.x+pad<0 || p.x-pad>width || bottom+2<0 || p.y-pad>height) continue;
+            p.draw();
+        }
         effect.animationFrameId = requestAnimationFrame(animateParticles);
     }
     function resumeWeatherEffect() {
@@ -2882,7 +2915,7 @@
     }
 
     async function fetchWeatherData(bypassCache = false, signal) {
-        const currentP = "temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m";
+        const currentP = CURRENT_WEATHER_FIELDS;
         const dailyP = "weather_code,temperature_2m_max,temperature_2m_min,apparent_temperature_max,apparent_temperature_min,sunrise,sunset,precipitation_sum,rain_sum,showers_sum,snowfall_sum,precipitation_hours,precipitation_probability_max,wind_speed_10m_max,wind_gusts_10m_max,wind_direction_10m_dominant,uv_index_max";
         const hourlyP = "temperature_2m,apparent_temperature,relative_humidity_2m,precipitation_probability,precipitation,rain,showers,snowfall,weather_code,is_day,cloud_cover,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m,visibility,uv_index";
         const params = new URLSearchParams({
@@ -2898,23 +2931,40 @@
             precipitation_unit: 'mm'
         });
         const url = `${CONFIG.API_BASE_URL}?${params.toString()}`;
+        const began = Date.now();
         try {
-            const { response, data: responseData } = await fetchJsonWithTimeout(url, bypassCache ? { signal, cache: 'no-store', priority: 'high' } : { signal, priority: 'high' });
-            if (!response.ok) {
-                const errorData = responseData || { message: response.statusText, reason: "Unknown error" };
-                throw new Error(`HTTP ${response.status}: ${errorData.reason || errorData.message}`);
-            }
-            const data = normalizeForecastData(responseData);
-            if (!isWeatherCachePayloadValid(data)) {
-                throw new Error("API 응답 데이터 형식이 올바르지 않습니다.");
-            }
-            return { data, url };
+            return await withWeatherRequestLock('full:'+LAT+','+LON,signal,()=>withCurrentWeatherCoverage(LAT+','+LON,async () => {
+                if (signal?.aborted) throw new DOMException('Aborted','AbortError');
+                let saved = null;
+                try { saved = readFreshWeatherCache(CONFIG.WEATHER_DETAIL_CACHE_KEY,Date.now(),isWeatherCachePayloadValid,null,true); } catch {}
+                if (saved && (!bypassCache || saved.timestamp > began)) {
+                    publishDetailCurrent(saved.data,saved.timestamp,saved.requestedAt ?? saved.timestamp);
+                    if (currentWeatherIsFresh(readCurrentWeather(LAT,LON)))
+                    return {data:saved.data,url,at:saved.timestamp,requestedAt:saved.requestedAt??saved.timestamp,saved:true,cache:saved};
+                }
+                const requestedAt = Date.now();
+                const {response,data:responseData} = await fetchJsonWithTimeout(url,bypassCache ? {signal,cache:'no-store',priority:'high'} : {signal,priority:'high'});
+                if (!response.ok) {
+                    const errorData = responseData || {message:response.statusText,reason:'Unknown error'};
+                    throw Error(`HTTP ${response.status}: ${errorData.reason || errorData.message}`);
+                }
+                const data = normalizeForecastData(responseData), at=Date.now();
+                if (signal?.aborted || weatherPageClosed) throw new DOMException('Aborted','AbortError');
+                if (!isWeatherCachePayloadValid(data) || !isWeatherCacheForLocalToday(data,at)
+                    || !makeCurrentWeatherRecord(data,LAT,LON,at,'detail',requestedAt)) throw Error('API 응답 데이터 형식 또는 기준 시각이 올바르지 않습니다.');
+                // 현재 날씨는 대기질 응답과 화면 구성을 기다리지 않고 공유합니다.
+                publishDetailCurrent(data,at,requestedAt);
+                return savePreparedWeather(CONFIG.WEATHER_DETAIL_CACHE_KEY,{data,url,at,requestedAt},signal);
+            }));
         } catch (error) {
-            if (!signal?.aborted) console.error('Error fetching weather data:', error);
-            throw { originalError: error, failedUrl: url };
+            if (!signal?.aborted && !weatherPageClosed && error.name!=='AbortError') {
+                notifyCurrentWeatherFailure(LAT,LON);
+                console.error('Error fetching weather data:',error);
+            }
+            throw {originalError:error,failedUrl:url};
         }
     }
-    
+
     async function fetchAirQualityData(bypassCache = false, signal) {
         const params = new URLSearchParams({
             latitude: String(LAT),
@@ -2942,44 +2992,68 @@
         }
     }
 
-    // 첫 상세 응답 전까지 같은 좌표의 유효한 위젯 값만 기존 로딩 영역에 표시합니다.
-    // 상세 예보, 브리핑, 대기질 계산이나 갱신 시각에는 사용하지 않습니다.
-    const dashboardCacheKey = 'weather_cache_v1';
-    function showDashboardPreview() {
-        const preview = DOM.dashboardPreview;
-        if (!preview) return;
-        preview.hidden = true;
-        try {
-            const cached = JSON.parse(localStorage.getItem(dashboardCacheKey) || 'null');
-            if (!cached || toFiniteNumber(cached.lat) !== LAT || toFiniteNumber(cached.lon) !== LON) return;
-            const timestamp = toFiniteNumber(cached.timestamp);
-            const now = Date.now();
-            if (timestamp === null || timestamp <= 0 || timestamp > now || now - timestamp >= 3600000
-                || new Date(timestamp).toDateString() !== new Date(now).toDateString()) return;
-            const temperature = toFiniteNumber(cached.data?.temp);
-            const weather = cached.data?.weather;
-            if (temperature === null || typeof weather?.icon !== 'string' || !weather.icon.trim()
-                || typeof weather.text !== 'string' || !weather.text.trim()) return;
-            preview.querySelector('.icon').textContent = weather.icon;
-            preview.querySelector('.temp').textContent = Math.round(temperature) + '°C';
-            preview.querySelector('.desc').textContent = weather.text;
-            preview.hidden = false;
-        } catch { /* 캐시를 읽을 수 없으면 기본 자리 표시자를 유지합니다. */ }
+    // 완성된 예보 자료와 공용 현재값을 분리해 보관합니다. 동일 좌표의 더 최신
+    // 현재값이 오면 해당 카드·현재값 의존 영역만 갱신하고 주간 차트는 다시 만들지 않습니다.
+    let currentWeatherUnsubscribe = null, currentContext = null, currentFingerprint = null;
+    function publishDetailCurrent(data,at,requestedAt=at) {
+        return publishCurrentWeather(makeCurrentWeatherRecord(data,LAT,LON,at,'detail',requestedAt));
     }
-
-    function onDashboardWeatherUpdate(event) {
-        if (event.key === dashboardCacheKey || event.key === null) showDashboardPreview();
+    function legacyCurrent(record) {
+        if (!record) return null;
+        const c=record.current;
+        return {...c,temperature:c.temperature_2m,weathercode:c.weather_code,windspeed:c.wind_speed_10m,winddirection:c.wind_direction_10m};
     }
-
-    function stopDashboardPreview() {
-        window.removeEventListener('storage', onDashboardWeatherUpdate);
-        if (DOM.dashboardPreview) DOM.dashboardPreview.hidden = true;
+    function showDashboardPreview(record=readCurrentWeather(LAT,LON)) {
+        const preview=DOM.dashboardPreview;
+        if (!preview || !record) return;
+        const c=record.current, details=getWeatherDetails(c.weather_code,c.is_day===1);
+        const text=formatCurrentTemperature(c.temperature_2m)+'°C';
+        if (preview.querySelector('.icon').textContent!==details.icon) preview.querySelector('.icon').textContent=details.icon;
+        if (preview.querySelector('.temp').textContent!==text) preview.querySelector('.temp').textContent=text;
+        if (preview.querySelector('.desc').textContent!==details.description) preview.querySelector('.desc').textContent=details.description;
+        const hint=currentWeatherTimeLabel(record);
+        if (preview.title!==hint) preview.title=hint;
+        preview.hidden=false;
     }
-
+    function stopDashboardPreview() { if (DOM.dashboardPreview) DOM.dashboardPreview.hidden=true; }
+    function renderSharedCurrent(record, force=false) {
+        if (!record || weatherPageClosed) return;
+        if (DOM.loadingSkeleton.style.display!=='none') showDashboardPreview(record);
+        const key=currentWeatherFingerprint(record);
+        const hint=currentWeatherTimeLabel(record);
+        if (DOM.currentTemp.title!==hint) DOM.currentTemp.title=hint;
+        if (!force && currentFingerprint===key) return;
+        const current=legacyCurrent(record), context=currentContext;
+        const sameDate=context?.data?.daily?.time?.[0]===current.time.slice(0,10)
+            && context.data.timezone===record.timezone;
+        const hourly=sameDate ? context.data.hourly : null;
+        renderCurrentWeather(current,hourly,record.timezone_abbreviation || (sameDate && context.data.timezone_abbreviation) || record.timezone);
+        renderDetailedObservations(current,hourly);
+        if (sameDate && context.complete) {
+            _appState.latestWeatherCurrentTime=current.time;
+            renderNext24Hours(current,hourly);
+            renderAirQuality(context.aqi,context.data.daily);
+            renderWeatherBriefing(current,hourly,context.data.daily,context.aqi);
+            renderOutfitFeature(current,hourly,context.data.daily,context.aqi,record.timezone);
+            const effect=getWeatherDetails(current.weathercode,current.is_day===1).effect;
+            if (_appState.weatherEffect.currentEffectType!==effect) startWeatherEffect(effect);
+        }
+        currentFingerprint=key;
+    }
+    function syncSharedCurrent() {
+        if (!currentWeatherUnsubscribe) currentWeatherUnsubscribe=observeCurrentWeather(()=>({lat:LAT,lon:LON}),record=>{
+            if (!document.hidden) renderSharedCurrent(record);
+        });
+        renderSharedCurrent(readCurrentWeather(LAT,LON));
+    }
     function renderPrimaryWeather(data) {
-        const current = data.current_weather || data.current;
-        renderCurrentWeather(current, data.hourly, data.timezone_abbreviation || data.timezone);
-        renderDetailedObservations(current, data.hourly);
+        const record=readCurrentWeather(LAT,LON);
+        const current=legacyCurrent(record) || data.current_weather || data.current;
+        const compatible=!record || (data.timezone===record.timezone && data.daily?.time?.[0]===current.time.slice(0,10));
+        renderCurrentWeather(current,compatible?data.hourly:null,record?.timezone_abbreviation || (compatible && data.timezone_abbreviation) || record?.timezone || data.timezone);
+        renderDetailedObservations(current,compatible?data.hourly:null);
+        currentFingerprint=currentWeatherFingerprint(record);
+        if (record) DOM.currentTemp.title=currentWeatherTimeLabel(record);
     }
 
     // 대기질이 늦을 때 검증된 현재 날씨와 관측값만 먼저 표시합니다.
@@ -3028,7 +3102,10 @@
     function previewForecastPanels(data, cards) {
         DOM.forecastSkeleton.dataset.waitingAir = '1';
         DOM.forecastSections.dataset.waitingAir = '1';
-        renderForecastPanels(data, null, cards);
+        const record=readCurrentWeather(LAT,LON);
+        const shared=legacyCurrent(record);
+        renderForecastPanels(shared && record.timezone===data.timezone && shared.time.slice(0,10)===data.daily?.time?.[0]
+            ? {...data,current_weather:shared} : data, null, cards);
     }
 
     function discardForecastPanels() {
@@ -3043,9 +3120,51 @@
         renderSkeleton(true);
     }
 
+    function sameWeatherPayload(a,b) {
+        if (Object.is(a,b)) return true;
+        if (!a || !b || typeof a!=='object' || typeof b!=='object' || Array.isArray(a)!==Array.isArray(b)) return false;
+        // API의 배열은 JSON 시계열입니다. 인덱스를 직접 비교하여 매 필드마다
+        // 문자열 인덱스 배열 두 개와 필터 콜백을 만들지 않습니다.
+        if (Array.isArray(a)) {
+            const length=Math.max(a.length,b.length);
+            for (let i=0;i<length;i++)
+                if (!Object.is(a[i],b[i]) && !sameWeatherPayload(a[i],b[i])) return false;
+            return true;
+        }
+        let count=0;
+        for (const key of Object.keys(a)) {
+            const value=a[key];
+            if (key==='generationtime_ms' || value===undefined) continue;
+            if (!Object.hasOwn(b,key) || (!Object.is(value,b[key]) && !sameWeatherPayload(value,b[key]))) return false;
+            count++;
+        }
+        for (const key of Object.keys(b)) {
+            if (key!=='generationtime_ms' && b[key]!==undefined) count--;
+        }
+        return count===0;
+    }
+    function updateWeatherTimestamp(timestamp) {
+        const updateTime=new Date(timestamp);
+        const label=`마지막 업데이트: ${updateTime.toLocaleDateString('ko-KR')} ${updateTime.toLocaleTimeString('ko-KR',{hour:'2-digit',minute:'2-digit'})}`;
+        if (DOM.lastUpdated.textContent!==label) DOM.lastUpdated.textContent=label;
+    }
+
     function processAndDisplayAllData(weatherData, aqiData, timestamp, primaryReady = false, cards = null) {
         weatherData = normalizeForecastData(weatherData);
-        const current = weatherData.current_weather || weatherData.current;
+        const shared=readCurrentWeather(LAT,LON);
+        const sharedCurrent=legacyCurrent(shared);
+        const sameDate=sharedCurrent && shared.timezone===weatherData.timezone && sharedCurrent.time.slice(0,10)===weatherData.daily?.time?.[0];
+        const current = sameDate ? sharedCurrent : weatherData.current_weather || weatherData.current;
+        // 나머지 예보는 원래 시계열을 유지하고 현재값 의존 함수만 공용 자료를 사용합니다.
+        const displayedData = current === weatherData.current_weather ? weatherData : {...weatherData,current_weather:current};
+        if (currentContext?.complete && DOM.appContainer.style.display!=='none' && DOM.forecastSections.style.display!=='none'
+            && !DOM.forecastSections.dataset.waitingAir
+            && sameWeatherPayload(currentContext.data,weatherData) && sameWeatherPayload(currentContext.aqi,aqiData)) {
+            if (shared) renderSharedCurrent(shared);
+            updateWeatherTimestamp(timestamp);
+            return;
+        }
+        currentContext={data:weatherData,aqi:aqiData,complete:false};
         _appState.airQualityFullData = aqiData ? aqiData.hourly : null;
         _appState.latestWeatherCurrentTime = current?.time || weatherData.current?.time || null;
         DOM.mainTitle.textContent = `오늘과 주간 날씨`;
@@ -3053,19 +3172,20 @@
             DOM.subTitle.textContent = '';
             DOM.subTitle.style.display = 'none';
         }
-        if (!primaryReady) renderPrimaryWeather(weatherData);
+        renderPrimaryWeather(weatherData);
         renderAirQuality(aqiData, weatherData.daily);
         renderWeatherBriefing(current, weatherData.hourly, weatherData.daily, aqiData);
         renderOutfitFeature(current, weatherData.hourly, weatherData.daily, aqiData, weatherData.timezone);
         if (DOM.forecastSections.dataset.waitingAir) {
             completeDailyAir(weatherData.daily, aqiData?.hourly);
+            renderNext24Hours(current, weatherData.hourly);
         } else {
-            renderForecastPanels(weatherData, aqiData, cards);
+            renderForecastPanels(displayedData, aqiData, cards);
         }
         const currentWeatherDetails = getWeatherDetails(current?.weathercode ?? current?.weather_code, current?.is_day === 1);
         startWeatherEffect(currentWeatherDetails.effect);
-        const updateTime = new Date(timestamp);
-        DOM.lastUpdated.textContent = `마지막 업데이트: ${updateTime.toLocaleDateString('ko-KR')} ${updateTime.toLocaleTimeString('ko-KR', { hour: '2-digit', minute: '2-digit'})}`;
+        updateWeatherTimestamp(timestamp);
+        currentContext.complete=true;
         if (!globalRefreshPending) monthlyWeather?.sync(weatherData.timezone, !weatherRefreshState.sourceTimestamp);
     }
 
@@ -3088,7 +3208,8 @@
         const elapsed = now - state.lastAttempt;
         if (attemptedToday && elapsed >= 0 && elapsed < 5 * 60000) return false;
         return dateChanged || state.aqiMissing || !state.sourceTimestamp
-            || now < state.sourceTimestamp || now - state.sourceTimestamp >= CONFIG.REFRESH_INTERVAL_MINUTES * 60000;
+            || now < state.sourceTimestamp || now - state.sourceTimestamp >= CONFIG.REFRESH_INTERVAL_MINUTES * 60000
+            || !currentWeatherIsFresh(readCurrentWeather(LAT,LON),now);
     }
 
     function refreshWeatherIfNeeded(force = false, bypassCache = false) {
@@ -3139,7 +3260,9 @@
                 const maxAge = firstVisit ? WEATHER_PREVIEW_MAX_AGE : WEATHER_FRESH_AGE;
                 previewWeather = readFreshWeatherCache(CONFIG.WEATHER_DETAIL_CACHE_KEY, now, isWeatherCachePayloadValid, prepared?.weather, false, maxAge);
                 previewAqi = readFreshWeatherCache(CONFIG.AIR_QUALITY_CACHE_KEY, now, isAirQualityCachePayloadValid, prepared?.air, false, maxAge);
-                cachedWeather = previewWeather && now - previewWeather.timestamp < WEATHER_FRESH_AGE ? previewWeather : null;
+                if (previewWeather) publishDetailCurrent(previewWeather.data,previewWeather.timestamp,previewWeather.requestedAt ?? previewWeather.timestamp);
+                cachedWeather = previewWeather && now - previewWeather.timestamp < WEATHER_FRESH_AGE
+                    && currentWeatherIsFresh(readCurrentWeather(LAT,LON),now) ? previewWeather : null;
                 cachedAqi = previewAqi && now - previewAqi.timestamp < WEATHER_FRESH_AGE ? previewAqi : null;
             }
         } catch (e) {
@@ -3151,6 +3274,7 @@
         if (cachedWeather && cachedAqi) {
             try {
                 if (!isLatestRequest()) return;
+                publishDetailCurrent(cachedWeather.data,cachedWeather.timestamp,cachedWeather.requestedAt ?? cachedWeather.timestamp);
                 processAndDisplayAllData(
                     cachedWeather.data,
                     cachedAqi.data,
@@ -3201,6 +3325,7 @@
         if (firstVisit && previewWeather) {
             try {
                 const timestamp = getOldestWeatherSourceTimestamp(previewWeather.timestamp, previewAqi?.timestamp);
+                publishDetailCurrent(previewWeather.data,previewWeather.timestamp,previewWeather.requestedAt ?? previewWeather.timestamp);
                 processAndDisplayAllData(previewWeather.data, previewAqi?.data, timestamp, false, cards);
                 rememberWeatherDisplay(previewWeather.data, previewAqi?.data, timestamp);
                 cachedStatus.textContent = '저장된 날씨 표시 중 · 최신 정보 갱신 중…';
@@ -3214,7 +3339,7 @@
         if (!weatherRefreshState.sourceTimestamp && !cachedWeather && !bypassCache) {
             showDashboardPreview();
             // 새 탭을 열자마자 눌러 아직 위젯 요청이 끝나지 않은 경우도 받습니다.
-            if (window.parent !== window) window.addEventListener('storage', onDashboardWeatherUpdate);
+            syncSharedCurrent();
         }
         try {
             // 수동 새로고침 중에는 기존 완성 화면을 유지합니다.
@@ -3256,14 +3381,20 @@
             if (!weatherData || !isWeatherCacheForLocalToday(weatherData, fetchTimestamp)) {
                 // 두 요청 사이에 현지 날짜가 바뀌었다면 전날의 미리 표시한 값을 남기지 않습니다.
                 discardForecastPanels();
-                if (primaryReady) renderCurrentWeather(null);
+                const lastCurrent=readCurrentWeather(LAT,LON);
+                if (lastCurrent) renderSharedCurrent(lastCurrent,true);
+                else if (primaryReady) renderCurrentWeather(null);
                 const errorInfo = weatherResult.reason;
                 renderRefreshError(errorInfo?.originalError?.message || '현재 날짜의 날씨 정보 로드 실패', errorInfo?.failedUrl);
-                if (!cachedStatus.hidden) cachedStatus.textContent = '최신 정보 갱신 실패 · 저장된 날씨 표시 중';
+                if (readCurrentWeather(LAT,LON) || !cachedStatus.hidden) {
+                    cachedStatus.hidden=false;
+                    cachedStatus.textContent='최신 정보 갱신 실패 · 마지막으로 확인된 날씨 표시 중';
+                }
                 if (!globalRefreshPending) monthlyWeather?.sync(undefined, !weatherRefreshState.sourceTimestamp);
                 return;
             }
             const weatherSourceTimestamp = cachedWeather?.timestamp ?? weatherResult.value.at ?? fetchTimestamp;
+            publishDetailCurrent(weatherData,weatherSourceTimestamp,cachedWeather?.requestedAt ?? weatherResult.value.requestedAt ?? weatherResult.value.cache?.requestedAt ?? weatherSourceTimestamp);
             const aqiSourceTimestamp = aqiData
                 ? (cachedAqi?.timestamp ?? aqiResult.value.at ?? fetchTimestamp)
                 : null;
@@ -3276,13 +3407,16 @@
             rememberWeatherDisplay(weatherData, aqiData, getOldestWeatherSourceTimestamp(weatherSourceTimestamp, aqiSourceTimestamp));
             cachedStatus.hidden = true;
             clearError();
-            if (weatherResult.status === 'fulfilled' && !cachedWeather && !weatherResult.value.saved) { try { localStorage.setItem(CONFIG.WEATHER_DETAIL_CACHE_KEY, JSON.stringify({ timestamp: weatherSourceTimestamp, lat: LAT, lon: LON, data: weatherData })); } catch(e) { console.warn("날씨 캐시 저장 실패", e); } }
+            if (weatherResult.status === 'fulfilled' && !cachedWeather && !weatherResult.value.saved) { savePreparedWeather(CONFIG.WEATHER_DETAIL_CACHE_KEY,{data:weatherData,at:weatherSourceTimestamp,requestedAt:weatherResult.value.requestedAt??weatherSourceTimestamp},controller.signal); }
             if (aqiData && !cachedAqi && !aqiResult.value.saved) { try { localStorage.setItem(CONFIG.AIR_QUALITY_CACHE_KEY, JSON.stringify({ timestamp: aqiSourceTimestamp, lat: LAT, lon: LON, data: aqiData })); } catch(e) { console.warn("대기질 캐시 저장 실패", e); } }
         } catch (error) {
             if (!isLatestRequest()) return;
             console.error('날씨 화면 구성 중 오류:', error);
             renderRefreshError('날씨 화면 구성 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.');
-            if (!cachedStatus.hidden) cachedStatus.textContent = '최신 정보 갱신 실패 · 저장된 날씨 표시 중';
+            if (readCurrentWeather(LAT,LON) || !cachedStatus.hidden) {
+                    cachedStatus.hidden=false;
+                    cachedStatus.textContent='최신 정보 갱신 실패 · 마지막으로 확인된 날씨 표시 중';
+                }
             if (!globalRefreshPending) monthlyWeather?.sync(undefined, !weatherRefreshState.sourceTimestamp);
         } finally {
             restorePanel?.();
@@ -5926,7 +6060,7 @@
         const startRefreshTimer = () => {
             if (!document.hidden && refreshTimer === null) {
                 refreshTimer = setInterval(() => {
-                    if (!document.hidden) void refreshWeatherIfNeeded();
+                    if (!document.hidden) {syncSharedCurrent();void refreshWeatherIfNeeded()}
                 }, 60000);
             }
         };
@@ -5935,6 +6069,7 @@
                 stopRefreshTimer();
                 pauseWeatherEffect();
             } else {
+                syncSharedCurrent();
                 resumeWeatherEffectAtViewport();
                 if (!globalRefreshPending) monthlyWeather?.sync();
                 void refreshWeatherIfNeeded();
@@ -5945,6 +6080,8 @@
             // 단순 탭 전환과 뒤로/앞으로 캐시 보존 시에는 진행 중인 갱신을 중단하지 않습니다.
             if (event.persisted === false) {
                 weatherPageClosed = true;
+                currentWeatherUnsubscribe?.();
+                currentWeatherUnsubscribe=null;
                 stopDashboardPreview();
                 weatherLoadRequestVersion++;
                 weatherRequests?.abort();
@@ -5954,6 +6091,7 @@
         });
         window.addEventListener('pageshow', () => {
             if (!document.hidden) {
+                syncSharedCurrent();
                 resumeWeatherEffectAtViewport();
                 startRefreshTimer();
                 void refreshWeatherIfNeeded();
@@ -5998,6 +6136,7 @@
         // 취소되거나 다른 위치로 이동한 프레임은 이전 요청을 시작하지 않습니다.
         if (frame?.id === 'weather-iframe' && (frame.dataset.weatherUrl || frame.src) !== window.location.href) return;
         preparingWeatherPage = false;
+        syncSharedCurrent();
         document.removeEventListener('mothnote-weather-cancel', abortWeatherPreloads);
         if (frame) delete frame.dataset.weatherOpening;
         // 키보드/즉시 클릭에서도 다른 섹션을 초기화하기 전에 기본 요청부터 시작합니다.

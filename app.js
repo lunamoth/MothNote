@@ -5,7 +5,10 @@
 // 저장 안정화 코드는 단일 활성 문서의 비동기 작업 순서와 복구 안정성을 위한 것이며,
 // cross-tab 동기화, 문서 컨텍스트 간 병합, localStorage lease lock, storage event 기반 조정으로 확장하지 않습니다.
 
-import { state, subscribe, setState, findFolder, findNote, CONSTANTS, buildNoteMap } from './state.js';
+import { state, subscribe, setState, findFolder, findNote, CONSTANTS, buildNoteMap,
+    CURRENT_WEATHER_FIELDS, CURRENT_WEATHER_WARNING_MS, CURRENT_WEATHER_FULL_CACHE, currentWeatherDetails, currentWeatherTimeLabel,
+    formatCurrentTemperature, currentWeatherIsFresh, makeCurrentWeatherRecord, readCurrentWeather,
+    publishCurrentWeather, observeCurrentWeather, withWeatherRequestLock } from './state.js';
 import { loadData, handleExport, handleImport, setupImportHandler, saveSession, sanitizeSettings } from './storage.js';
 import {
     folderList, noteList, addFolderBtn, addNoteBtn, emptyTrashBtn, searchInput, clearSearchBtn, noteSortSelect,
@@ -85,9 +88,8 @@ const clearDashboardWeatherCache = () => {
     }
 };
 
-const DASHBOARD_WEATHER_CACHE_DURATION_MS = 60 * 60 * 1000;
 const DASHBOARD_WEATHER_REFRESH_CHECK_MS = 5 * 60 * 1000;
-const DASHBOARD_WEATHER_LAST_KNOWN_WARNING_MS = 12 * 60 * 60 * 1000;
+const DASHBOARD_WEATHER_LAST_KNOWN_WARNING_MS = CURRENT_WEATHER_WARNING_MS;
 const DASHBOARD_WEATHER_REQUEST_TIMEOUT_MS = 15 * 1000;
 
 const toFiniteDashboardWeatherNumber = value => {
@@ -111,66 +113,6 @@ const isSameWeatherLocation = (a = {}, b = {}) => {
     const coordinates = [a.lat, a.lon, b.lat, b.lon].map(toFiniteDashboardWeatherNumber);
     return coordinates.every(value => value !== null)
         && getWeatherLocationKey(a) === getWeatherLocationKey(b);
-};
-
-// 탭 복귀 때 다른 탭이 갱신한 원문은 항상 확인합니다. 같을 때만 마지막 검증 결과를
-// 재사용하고, 유효 기간과 현재 위치는 매번 확인합니다.
-let lastWeatherRead = null;
-const readDashboardWeatherCache = (cacheKey, weatherSettings) => {
-    const rawCache = localStorage.getItem(cacheKey);
-    if (lastWeatherRead && rawCache === lastWeatherRead.raw) {
-        const value = lastWeatherRead.value;
-        return value.lat === toFiniteDashboardWeatherNumber(weatherSettings?.lat)
-            && value.lon === toFiniteDashboardWeatherNumber(weatherSettings?.lon) ? value : null;
-    }
-    lastWeatherRead = null;
-    if (!rawCache) return null;
-
-    let cachedData;
-    try {
-        cachedData = JSON.parse(rawCache);
-    } catch (error) {
-        console.warn('Invalid dashboard weather cache was removed.', error);
-        try {
-            localStorage.removeItem(cacheKey);
-        } catch (removeError) {
-            console.warn('Weather cache removal failed:', removeError);
-        }
-        return null;
-    }
-
-    const timestamp = toFiniteDashboardWeatherNumber(cachedData?.timestamp);
-    const temp = toFiniteDashboardWeatherNumber(cachedData?.data?.temp);
-    const cachedLat = toFiniteDashboardWeatherNumber(cachedData?.lat);
-    const cachedLon = toFiniteDashboardWeatherNumber(cachedData?.lon);
-    const weather = cachedData?.data?.weather;
-
-    if (timestamp === null
-        || temp === null
-        || cachedLat === null
-        || cachedLon === null
-        || !weather
-        || typeof weather !== 'object'
-        || typeof weather.text !== 'string'
-        || weather.text.trim() === ''
-        || weather.icon === undefined
-        || weather.icon === null
-        || String(weather.icon).trim() === ''
-        || !isSameWeatherLocation(cachedData, weatherSettings)) {
-        return null;
-    }
-
-    const value = {
-        timestamp,
-        lat: cachedLat,
-        lon: cachedLon,
-        data: {
-            weather: { icon: String(weather.icon), text: weather.text },
-            temp: Math.round(temp)
-        }
-    };
-    if (rawCache.length <= 2048) lastWeatherRead = { raw: rawCache, value };
-    return value;
 };
 
 const formatWeatherCacheAge = (ageMs) => {
@@ -725,6 +667,21 @@ class Dashboard {
                 }
             }).observe(document.body, { attributes: true, attributeFilter: ['class'] });
         }
+        observeCurrentWeather(() => appSettings.weather, record => {
+            if (document.hidden || !this.internalState.clockPanelVisible) return;
+            const now = Date.now();
+            this._displayCurrentWeather(record, currentWeatherIsFresh(record,now) ? '' : getDashboardWeatherRefreshStatus(now-record.timestamp));
+            if (record.source==='detail' && currentWeatherIsFresh(record,now)
+                && this.internalState.weatherFetchKey===getWeatherLocationKey(record))
+                this.internalState.weatherFetchController?.abort();
+        }, record => {
+            if (document.hidden || !this.internalState.clockPanelVisible || this.internalState.weatherFetchPromise) return;
+            if (record) this._displayCurrentWeather(record,currentWeatherIsFresh(record)?'':getDashboardWeatherRefreshFailureStatus(Date.now()-record.timestamp));
+            else {
+                this._setDashboardWeatherContent('⚠️');
+                this.dom.weatherContainer.title='날씨 정보를 불러오는 데 실패했습니다.';
+            }
+        });
         const refreshVisibleWeather = () => {
             if (!document.hidden && this.internalState.clockPanelVisible) void this.fetchWeather();
         };
@@ -871,7 +828,7 @@ class Dashboard {
         // 호버 중 한 번만 준비합니다. 사용하지 않은 프레임은 최대 30초 보관합니다.
         // 성공한 자료는 기존 캐시에 저장되므로 이후 진입에서도 활용할 수 있습니다.
         const remaining = Math.max(0, pending.startedAt + 30000 - Date.now());
-        pending.timer = setTimeout(() => this._cancelWeatherPreparation(pending), hover ? remaining : 2500);
+        pending.timer = setTimeout(() => {this._cancelWeatherPreparation(pending);if (!document.hidden) void this.fetchWeather()}, hover ? remaining : 2500);
     }
 
     _retainWeatherPreparationAfterHover() {
@@ -880,7 +837,7 @@ class Dashboard {
         clearTimeout(pending.timer);
         // 위젯 경계를 잠깐 벗어나거나 다시 들어올 때 요청을 반복하지 않습니다.
         const remaining = Math.max(0, pending.startedAt + 30000 - Date.now());
-        pending.timer = setTimeout(() => this._cancelWeatherPreparation(pending), Math.min(12000, remaining));
+        pending.timer = setTimeout(() => {this._cancelWeatherPreparation(pending);if (!document.hidden) void this.fetchWeather()}, Math.min(12000, remaining));
     }
 
     _cancelWeatherPreparation(pending = this.weatherPreparation) {
@@ -953,12 +910,17 @@ class Dashboard {
 
     _refreshWeatherLocationViews() {
         this._cancelWeatherPreparation();
-        void this.fetchWeather({ forceRefresh: true });
-
+        this.internalState.weatherFetchController?.abort();
+        this.internalState.weatherFetchController = null;
+        this.internalState.weatherFetchPromise = null;
+        this.internalState.weatherFetchKey = null;
         if (this.dom.weatherViewContainer?.style.display === 'grid' && this.dom.weatherIframe) {
+            const {lat,lon}=appSettings.weather, cached=readCurrentWeather(lat,lon);
+            if (cached) this._displayCurrentWeather(cached,currentWeatherIsFresh(cached)?'':getDashboardWeatherRefreshStatus(Date.now()-cached.timestamp));
+            else {this._setDashboardWeatherContent('⏳');this.dom.weatherContainer.title='날씨 정보를 불러오는 중입니다.'}
             this.dom.weatherIframe.dataset.weatherOpening = '1';
             this._setWeatherFrame(this.dom.weatherIframe, this._getWeatherViewUrl());
-        }
+        } else void this.fetchWeather({ forceRefresh: true });
     }
 
     _closeWeatherView({ restorePanels = true } = {}) {
@@ -967,7 +929,10 @@ class Dashboard {
         const frame = this.dom.weatherIframe;
         if (frame) delete frame.dataset.weatherOpening;
         if (frame && (frame.dataset.weatherUrl || frame.getAttribute('src') !== 'about:blank')) this._setWeatherFrame(frame, 'about:blank');
-        if (restorePanels) this._restoreMainPanels();
+        if (restorePanels) {
+            this._restoreMainPanels();
+            if (!document.hidden) void this.fetchWeather();
+        }
     }
 
     // [기능 추가] 습관 트래커 열기 함수
@@ -1107,16 +1072,18 @@ class Dashboard {
         this.internalState.clockTimerId = null;
     }
 
-    _getWeatherInfo(wmoCode, isDay = true) {
-        let weather = CONSTANTS.DASHBOARD.WMO_MAP[wmoCode] ?? { icon: "❓", text: "알 수 없음" };
-        if (!isDay) {
-            if (wmoCode === 0) { // 맑음
-                weather = { icon: "🌙", text: "맑음 (밤)" };
-            } else if (wmoCode === 1) { // 대체로 맑음
-                weather = { icon: "☁️🌙", text: "대체로 맑음 (밤)" };
-            }
+    _displayCurrentWeather(record, status = '') {
+        if (!record || !this.dom.weatherContainer) return;
+        const weather = currentWeatherDetails(record.current.weather_code, record.current.is_day === 1);
+        const temp = formatCurrentTemperature(record.current.temperature_2m);
+        const title = buildDashboardWeatherTitle({text:weather.description}, temp, status)
+            + '\n' + currentWeatherTimeLabel(record);
+        const container = this.dom.weatherContainer;
+        if (container.querySelector('#weather-icon')?.textContent !== weather.icon
+            || container.querySelector('#weather-temp')?.textContent !== temp + '°C') {
+            this._setDashboardWeatherContent(weather.icon, temp);
         }
-        return weather;
+        if (container.title !== title) container.title = title;
     }
 
     _updateDigitalClock() {
@@ -1287,179 +1254,90 @@ class Dashboard {
     // 오래된 캐시도 동일 위치라면 마지막으로 확인된 날씨로 먼저 표시합니다. 이렇게 해야 매일 첫 새 탭에서 ⏳가 반복되는 기존 UX 문제가 줄어듭니다.
     async fetchWeather({ forceRefresh = false } = {}) {
         if (!this.dom.weatherContainer) return;
-
-        const WEATHER_CACHE_KEY = CONSTANTS.DASHBOARD.WEATHER_CACHE_KEY;
-        const lat = Number(appSettings.weather.lat);
-        const lon = Number(appSettings.weather.lon);
-        const requestLocation = { lat, lon };
-        const requestKey = getWeatherLocationKey(requestLocation);
-
-        if (!Number.isFinite(lat) || lat < -90 || lat > 90) {
+        const lat = Number(appSettings.weather.lat), lon = Number(appSettings.weather.lon);
+        const requestKey = getWeatherLocationKey({lat,lon});
+        if (!Number.isFinite(lat) || Math.abs(lat)>90 || !Number.isFinite(lon) || Math.abs(lon)>180) {
             this._setDashboardWeatherContent('⚠️');
-            this.dom.weatherContainer.title = CONSTANTS.MESSAGES.ERROR.INVALID_LATITUDE;
-            showToast(CONSTANTS.MESSAGES.ERROR.INVALID_LATITUDE, CONSTANTS.TOAST_TYPE.ERROR);
+            this.dom.weatherContainer.title = !Number.isFinite(lat) || Math.abs(lat)>90
+                ? CONSTANTS.MESSAGES.ERROR.INVALID_LATITUDE : CONSTANTS.MESSAGES.ERROR.INVALID_LONGITUDE;
+            showToast(this.dom.weatherContainer.title, CONSTANTS.TOAST_TYPE.ERROR);
             return;
         }
-        if (!Number.isFinite(lon) || lon < -180 || lon > 180) {
-            this._setDashboardWeatherContent('⚠️');
-            this.dom.weatherContainer.title = CONSTANTS.MESSAGES.ERROR.INVALID_LONGITUDE;
-            showToast(CONSTANTS.MESSAGES.ERROR.INVALID_LONGITUDE, CONSTANTS.TOAST_TYPE.ERROR);
-            return;
-        }
-
-        let cachedData = null;
-        try {
-            cachedData = readDashboardWeatherCache(WEATHER_CACHE_KEY, requestLocation);
-        } catch (e) {
-            console.warn("Could not read weather cache.", e);
-        }
-
         const now = Date.now();
-        const cacheAge = cachedData ? now - cachedData.timestamp : Infinity;
-        const isFreshCache = !forceRefresh && cachedData && cacheAge >= 0 && cacheAge < DASHBOARD_WEATHER_CACHE_DURATION_MS;
-
-        if (isFreshCache) {
-            const { weather, temp } = cachedData.data;
-            const title = buildDashboardWeatherTitle(weather, temp);
-            if (this.dom.weatherContainer.title !== title) {
-                this._setDashboardWeatherContent(weather.icon, temp);
-                this.dom.weatherContainer.title = title;
-            }
-            return;
-        }
-
-        let displayedStaleCache = null;
-        const canDisplayStaleCache = !forceRefresh
-            && cachedData
-            && cacheAge >= 0;
-
-        if (canDisplayStaleCache) {
-            const { weather, temp } = cachedData.data;
-            displayedStaleCache = cachedData;
-            const title = buildDashboardWeatherTitle(weather, temp, getDashboardWeatherRefreshStatus(cacheAge));
-            if (this.dom.weatherContainer.title !== title
-                || this.dom.weatherContainer.querySelector('#weather-icon')?.textContent !== weather.icon
-                || this.dom.weatherContainer.querySelector('#weather-temp')?.textContent !== `${temp}°C`) {
-                this._setDashboardWeatherContent(weather.icon, temp);
-                this.dom.weatherContainer.title = title;
-            }
-        }
-
-        if (this.internalState.weatherFetchPromise && this.internalState.weatherFetchKey === requestKey) {
-            return this.internalState.weatherFetchPromise;
-        }
-
-        if (this.internalState.weatherFetchController && this.internalState.weatherFetchKey !== requestKey) {
-            this.internalState.weatherFetchController.abort();
-        }
-
-        const requestController = new AbortController();
-        let requestTimedOut = false;
-        const requestTimeoutId = setTimeout(() => {
-            requestTimedOut = true;
-            requestController.abort();
-        }, DASHBOARD_WEATHER_REQUEST_TIMEOUT_MS);
-        this.internalState.weatherFetchController = requestController;
-        this.internalState.weatherFetchKey = requestKey;
-        const signal = requestController.signal;
-        const isCurrentWeatherRequest = () => (
-            this.internalState.weatherFetchController === requestController
-            && this.internalState.weatherFetchKey === requestKey
-            && getWeatherLocationKey(appSettings.weather) === requestKey
-        );
-
-        if (!displayedStaleCache) {
-            this._setDashboardWeatherContent('⏳');
-            this.dom.weatherContainer.title = "날씨 정보를 불러오는 중입니다.";
-        }
-
-        const fetchPromise = (async () => {
+        let cached = readCurrentWeather(lat,lon,now);
+        // 이전 버전의 상세 자료에서 기준 시각을 복원할 수 있을 때만 1회 이관합니다.
+        if (!cached && this.internalState.currentWeatherMigrationKey !== requestKey) {
+            this.internalState.currentWeatherMigrationKey = requestKey;
             try {
-                const params = new URLSearchParams({
-                    latitude: String(lat),
-                    longitude: String(lon),
-                    current: 'temperature_2m,is_day,weather_code',
-                    timezone: 'auto',
-                    temperature_unit: 'celsius'
+                const old = JSON.parse(localStorage.getItem(CURRENT_WEATHER_FULL_CACHE) || 'null');
+                if (old?.lat === lat && old?.lon === lon && old.timestamp <= now)
+                    cached = publishCurrentWeather(makeCurrentWeatherRecord(old.data,lat,lon,old.timestamp,'detail',old.requestedAt ?? old.timestamp));
+            } catch {}
+        }
+        if (cached) this._displayCurrentWeather(cached, currentWeatherIsFresh(cached,now) ? '' : getDashboardWeatherRefreshStatus(now-cached.timestamp));
+        if (!forceRefresh && currentWeatherIsFresh(cached,now)) return;
+        // 상세 문서가 미리 읽기 또는 열린 상태이면 전체 날씨 요청이 현재값까지 공급합니다.
+        // 마우스 오버 시작을 가로막거나 큰 날씨 응답을 새 탭에서 불러오지 않습니다.
+        if (!forceRefresh && (this.weatherPreparation?.url === this._getWeatherViewUrl()
+            || this.dom.weatherViewContainer?.style.display === 'grid')) return;
+        if (this.internalState.weatherFetchPromise && this.internalState.weatherFetchKey === requestKey) return this.internalState.weatherFetchPromise;
+        this.internalState.weatherFetchController?.abort();
+        const controller = new AbortController(), signal = controller.signal;
+        this.internalState.weatherFetchController = controller;
+        this.internalState.weatherFetchKey = requestKey;
+        const ownsRequest = () => this.internalState.weatherFetchController === controller
+            && getWeatherLocationKey(appSettings.weather) === requestKey && !signal.aborted;
+        let timedOut = false;
+        const timeout = setTimeout(() => {timedOut=true;controller.abort()},DASHBOARD_WEATHER_REQUEST_TIMEOUT_MS);
+        if (!cached) {
+            this._setDashboardWeatherContent('⏳');
+            this.dom.weatherContainer.title = '날씨 정보를 불러오는 중입니다.';
+        }
+        const promise = (async () => {
+            try {
+                await withWeatherRequestLock('current:'+requestKey, signal, async () => {
+                    if (!ownsRequest()) return;
+                    const latest = readCurrentWeather(lat,lon);
+                    if ((!forceRefresh || latest?.timestamp >= now) && currentWeatherIsFresh(latest)) {
+                        this._displayCurrentWeather(latest);
+                        return;
+                    }
+                    if (!forceRefresh && (this.weatherPreparation?.url === this._getWeatherViewUrl()
+                        || this.dom.weatherViewContainer?.style.display === 'grid')) return;
+                    const requestedAt = Date.now();
+                    const params = new URLSearchParams({latitude:String(lat),longitude:String(lon),
+                        current:CURRENT_WEATHER_FIELDS,timezone:'auto',temperature_unit:'celsius',wind_speed_unit:'kmh',precipitation_unit:'mm'});
+                    const response = await fetch('https://api.open-meteo.com/v1/forecast?'+params,{signal,...(forceRefresh?{cache:'no-store'}:{})});
+                    if (!response.ok) throw Error('HTTP '+response.status);
+                    const data = await response.json();
+                    if (!ownsRequest()) return;
+                    const received = makeCurrentWeatherRecord(data,lat,lon,Date.now(),'current',requestedAt);
+                    if (!received) throw Error('API 응답의 현재 날씨 값 또는 시각이 올바르지 않습니다.');
+                    const accepted = publishCurrentWeather(received);
+                    if (accepted && !document.hidden && this.internalState.clockPanelVisible) this._displayCurrentWeather(accepted, currentWeatherIsFresh(accepted) ? '' : getDashboardWeatherRefreshFailureStatus(Date.now()-accepted.timestamp));
                 });
-                const url = `https://api.open-meteo.com/v1/forecast?${params.toString()}`;
-                const response = await fetch(url, { signal });
-
-                if (!response.ok) throw new Error(`HTTP ${response.status}: ${await response.text()}`);
-                const data = await response.json();
-                if (!data?.current) throw new Error("API 응답에서 current 객체를 찾을 수 없습니다.");
-
-                const { temperature_2m, weather_code, is_day } = data.current;
-                const temperature = toFiniteDashboardWeatherNumber(temperature_2m);
-                const weatherCode = toFiniteDashboardWeatherNumber(weather_code);
-                const isDay = toFiniteDashboardWeatherNumber(is_day);
-                if (temperature === null || weatherCode === null || (isDay !== 0 && isDay !== 1)) {
-                    throw new Error("API 응답의 현재 날씨 값이 올바르지 않습니다.");
-                }
-                const weather = this._getWeatherInfo(weatherCode, isDay === 1);
-                const temp = Math.round(temperature);
-
-                // [MAJOR BUG FIX] 지역 변경으로 이전 요청을 abort해도 응답 파싱 단계까지 이미 진행된
-                // Promise는 뒤늦게 UI/공용 캐시를 갱신할 수 있습니다. 현재 컨트롤러·요청 키·실제 설정
-                // 위치가 모두 이 요청과 일치할 때만 화면과 캐시에 반영하여 이전 지역 날씨가 새 지역을
-                // 다시 덮어쓰는 비동기 경합을 차단합니다.
-                if (!isCurrentWeatherRequest()) return;
-
-                this._setDashboardWeatherContent(weather.icon, temp);
-                this.dom.weatherContainer.title = buildDashboardWeatherTitle(weather, temp);
-
-                try {
-                    localStorage.setItem(WEATHER_CACHE_KEY, JSON.stringify({
-                        timestamp: Date.now(),
-                        lat,
-                        lon,
-                        data: { weather, temp }
-                    }));
-                } catch (e) {
-                    console.warn("Could not save weather cache.", e);
-                }
             } catch (error) {
-                if (error?.name === 'AbortError' && !requestTimedOut) return;
-                // 새 위치/새 요청이 이미 주도권을 가져간 뒤에는 이전 요청의 실패 UI도 표시하지 않습니다.
-                if (!isCurrentWeatherRequest()) return;
-
-                if (requestTimedOut) {
-                    console.warn('Dashboard weather request timed out.');
+                if (this.internalState.weatherFetchController !== controller || getWeatherLocationKey(appSettings.weather) !== requestKey
+                    || signal.aborted && !timedOut) return;
+                const latest = readCurrentWeather(lat,lon);
+                if (latest) this._displayCurrentWeather(latest,currentWeatherIsFresh(latest) ? '' : getDashboardWeatherRefreshFailureStatus(Date.now()-latest.timestamp));
+                else {
+                    this._setDashboardWeatherContent('⚠️');
+                    this.dom.weatherContainer.title = timedOut ? '날씨 정보 요청 시간이 초과되었습니다. 잠시 후 다시 시도해주세요.' : '날씨 정보를 불러오는 데 실패했습니다.';
                 }
-
-                if (displayedStaleCache) {
-                    const { weather, temp } = displayedStaleCache.data;
-                    this._setDashboardWeatherContent(weather.icon, temp);
-                    this.dom.weatherContainer.title = buildDashboardWeatherTitle(
-                        weather,
-                        temp,
-                        getDashboardWeatherRefreshFailureStatus(cacheAge)
-                    );
-                    return;
-                }
-
-                this._setDashboardWeatherContent('⚠️');
-                this.dom.weatherContainer.title = requestTimedOut
-                    ? "날씨 정보 요청 시간이 초과되었습니다. 잠시 후 다시 시도해주세요."
-                    : "날씨 정보를 불러오는 데 실패했습니다.";
-            } finally {
-                clearTimeout(requestTimeoutId);
-            }
+            } finally {clearTimeout(timeout)}
         })();
-
-        this.internalState.weatherFetchPromise = fetchPromise;
-
-        try {
-            return await fetchPromise;
-        } finally {
-            if (this.internalState.weatherFetchPromise === fetchPromise) {
+        this.internalState.weatherFetchPromise = promise;
+        try {return await promise}
+        finally {
+            if (this.internalState.weatherFetchPromise === promise) {
                 this.internalState.weatherFetchController = null;
                 this.internalState.weatherFetchPromise = null;
                 this.internalState.weatherFetchKey = null;
             }
         }
     }
-    
+
     _updateCalendarHighlights() { if (!this.dom.calendarGrid) return; const dateCells = this.dom.calendarGrid.querySelectorAll('.date-cell'); const activeDateStr = state.dateFilter ? toYYYYMMDD(state.dateFilter) : null; dateCells.forEach(cell => { const dateStr = cell.dataset.date; if (!dateStr) return; cell.classList.toggle('has-notes', state.noteCreationDates.has(dateStr)); cell.classList.toggle('active-date', dateStr === activeDateStr); if (cell.getAttribute('title') !== '') cell.title = ''; }); }
     _drawCalendarGrid() { if (!this.dom.calendarGrid || !this.dom.calendarMonthYear) return; this.dom.calendarGrid.innerHTML = ''; const year = this.internalState.currentDate.getFullYear(), month = this.internalState.currentDate.getMonth(); this.dom.calendarMonthYear.textContent = `🗓️ ${year}년 ${month + 1}월`; ['일', '월', '화', '수', '목', '금', '토'].forEach(day => { const el = document.createElement('div'); el.className = 'calendar-day day-name'; el.textContent = day; this.dom.calendarGrid.appendChild(el); }); const firstDay = new Date(year, month, 1).getDay(); const daysInMonth = new Date(year, month + 1, 0).getDate(); for (let i = 0; i < firstDay; i++) this.dom.calendarGrid.appendChild(document.createElement('div')); const today = new Date(), todayYear = today.getFullYear(), todayMonth = today.getMonth(), todayDate = today.getDate(); for (let i = 1; i <= daysInMonth; i++) { const el = document.createElement('div'); el.className = 'calendar-day date-cell current-month ripple-effect'; el.textContent = i; if (i === todayDate && year === todayYear && month === todayMonth) el.classList.add('today'); el.dataset.date = toYYYYMMDD(new Date(year, month, i)); this.dom.calendarGrid.appendChild(el); } }
     renderCalendar(forceRedraw = false) { const newMonthIdentifier = `${this.internalState.currentDate.getFullYear()}-${this.internalState.currentDate.getMonth()}`; if (forceRedraw || this.internalState.displayedMonth !== newMonthIdentifier) { this._drawCalendarGrid(); this.internalState.displayedMonth = newMonthIdentifier; } this._updateCalendarHighlights(); }

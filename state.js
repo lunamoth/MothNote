@@ -1,5 +1,227 @@
 // state.js
 
+// 현재 날씨는 노트와 독립적인 읽기 전용 기상 자료입니다.
+// 상세 페이지와 사이드바가 같은 수치, 아이콘, 시각 검증을 사용합니다.
+export const CURRENT_WEATHER_WMO = Object.freeze({0:{description:"맑음",icon:"☀️",effect:null},1:{description:"대체로 맑음",icon:"🌤️",effect:null},2:{description:"부분적 흐림",icon:"🌥️",effect:null},3:{description:"흐림",icon:"☁️",effect:null},45:{description:"안개",icon:"🌫️",effect:null},48:{description:"서리 안개",icon:"🌫️❄️",effect:null},51:{description:"가벼운 가랑비",icon:"💧",effect:"rain"},53:{description:"보통 가랑비",icon:"💧",effect:"rain"},55:{description:"강한 가랑비",icon:"💧",effect:"rain"},56:{description:"가벼운 어는 가랑비",icon:"🥶💧",effect:"rain_snow"},57:{description:"강한 어는 가랑비",icon:"🥶💧",effect:"rain_snow"},61:{description:"가벼운 비",icon:"🌧️",effect:"rain"},63:{description:"보통 비",icon:"🌧️",effect:"rain"},65:{description:"강한 비",icon:"🌧️",effect:"rain"},66:{description:"가벼운 어는 비",icon:"🥶🌧️",effect:"rain_snow"},67:{description:"강한 어는 비",icon:"🥶🌧️",effect:"rain_snow"},71:{description:"가벼운 눈",icon:"❄️",effect:"snow"},73:{description:"보통 눈",icon:"❄️",effect:"snow"},75:{description:"강한 눈",icon:"❄️",effect:"snow"},77:{description:"싸락눈",icon:"❄️",effect:"snow"},80:{description:"가벼운 소나기",icon:"🌦️",effect:"rain"},81:{description:"보통 소나기",icon:"🌦️",effect:"rain"},82:{description:"강한 소나기",icon:"⛈️",effect:"rain"},85:{description:"가벼운 소낙눈",icon:"🌨️",effect:"snow"},86:{description:"강한 소낙눈",icon:"🌨️",effect:"snow"},95:{description:"뇌우",icon:"⛈️",effect:"rain"},96:{description:"가벼운 우박 동반 뇌우",icon:"⛈️🧊",effect:"rain"},97:{description:"강한 뇌우",icon:"⛈️",effect:"rain"},99:{description:"강한 우박 동반 뇌우",icon:"⛈️🧊",effect:"rain"}});
+export const CURRENT_WEATHER_FIELDS = 'temperature_2m,relative_humidity_2m,apparent_temperature,is_day,precipitation,rain,showers,snowfall,weather_code,cloud_cover,pressure_msl,surface_pressure,wind_speed_10m,wind_direction_10m,wind_gusts_10m';
+export const CURRENT_WEATHER_FRESH_MS = 60 * 60000;
+export const CURRENT_WEATHER_WARNING_MS = 12 * CURRENT_WEATHER_FRESH_MS;
+export const CURRENT_WEATHER_PREFIX = 'mothnote_current_weather_v2:';
+export const CURRENT_WEATHER_FULL_CACHE = 'weather_detail_cache_v8_trend_precip_priority_notice_fit';
+const currentWeatherEvent = 'mothnote-current-weather-v2';
+const numericWeather = value => (typeof value === 'number' || typeof value === 'string' && value.trim()) && Number.isFinite(Number(value)) ? Number(value) : null;
+const fields = CURRENT_WEATHER_FIELDS.split(',');
+export function currentWeatherDetails(code, isDay = true) {
+    const n = numericWeather(code);
+    if (n === null) return { description: '정보 없음', icon: '❓', effect: null };
+    const detail = CURRENT_WEATHER_WMO[n];
+    if (!detail) return { description: `코드 ${n}`, icon: '❓', effect: null };
+    if (!isDay && (n === 0 || n === 1)) return { ...detail, icon: n === 0 ? '🌙' : '☁️🌙' };
+    return detail;
+}
+export function formatCurrentTemperature(value) {
+    const n = numericWeather(value);
+    if (n === null) return null;
+    const result = n.toFixed(0);
+    return result === '-0' ? '0' : result;
+}
+export function currentWeatherKey(lat, lon) {
+    return CURRENT_WEATHER_PREFIX + Number(lat) + ',' + Number(lon);
+}
+let weatherDateZone, weatherDateFormatter;
+export function currentWeatherDate(ms, zone) {
+    try {
+        if (weatherDateZone !== zone || !weatherDateFormatter) {
+            weatherDateFormatter = new Intl.DateTimeFormat('sv-SE', {timeZone: zone, year:'numeric', month:'2-digit', day:'2-digit'});
+            weatherDateZone = zone;
+        }
+        return weatherDateFormatter.format(ms);
+    } catch { return null; }
+}
+export function makeCurrentWeatherRecord(data, lat, lon, receivedAt, source = 'current', requestedAt = receivedAt) {
+    const raw = data?.current ?? data?.current_weather;
+    const timezone = data?.timezone;
+    const offset = numericWeather(data?.utc_offset_seconds);
+    const time = raw?.time;
+    if (!raw || typeof timezone !== 'string' || !timezone || offset === null || Math.abs(offset) > 86400
+        || typeof time !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2})?$/.test(time)
+        || !Number.isFinite(lat) || Math.abs(lat) > 90 || !Number.isFinite(lon) || Math.abs(lon) > 180
+        || !Number.isFinite(receivedAt) || receivedAt <= 0 || !Number.isFinite(requestedAt) || requestedAt <= 0 || requestedAt > receivedAt) return null;
+    const wall = Date.parse(time + 'Z');
+    const modelTime = wall - offset * 1000;
+    if (!Number.isFinite(wall) || new Date(wall).toISOString().slice(0,time.length)!==time
+        || !Number.isFinite(modelTime) || modelTime > receivedAt + 15 * 60000
+        || currentWeatherDate(modelTime, timezone) !== time.slice(0,10)) return null;
+    const current = { time };
+    for (const key of fields) current[key] = numericWeather(raw[key]);
+    current.temperature_2m ??= numericWeather(raw.temperature);
+    current.weather_code ??= numericWeather(raw.weathercode);
+    current.wind_speed_10m ??= numericWeather(raw.windspeed);
+    current.wind_direction_10m ??= numericWeather(raw.winddirection);
+    current.interval = numericWeather(raw.interval);
+    if (current.temperature_2m === null || current.weather_code === null || ![0,1].includes(current.is_day)) return null;
+    return { lat, lon, timestamp: receivedAt, requestedAt, modelTime, timezone, utc_offset_seconds:offset,
+        timezone_abbreviation:typeof data.timezone_abbreviation==='string' ? data.timezone_abbreviation : null,
+        source:source === 'detail' ? 'detail' : 'current', current };
+}
+export function validateCurrentWeatherRecord(record, lat, lon, now = Date.now()) {
+    if (!record || record.lat !== lat || record.lon !== lon || record.timestamp > now) return null;
+    return makeCurrentWeatherRecord(record, lat, lon, record.timestamp, record.source, record.requestedAt);
+}
+export function currentWeatherIsFresh(record, now = Date.now()) {
+    return !!record && record.timestamp <= now && now - record.timestamp < CURRENT_WEATHER_FRESH_MS
+        && now - record.modelTime < CURRENT_WEATHER_FRESH_MS
+        && record.current.time.slice(0,10) === currentWeatherDate(now, record.timezone);
+}
+// 모델 시각, 요청 시작 시각을 우선합니다. 같은 요청 시각이면 상세 자료를 우선합니다.
+// Intl 초기화 비용은 시각 포맷 자체보다 큽니다. 위치 이동에도 메모리를 제한합니다.
+const weatherReceiptFormatters = new Map();
+export function currentWeatherTimeLabel(record, now=Date.now()) {
+    let formatter = weatherReceiptFormatters.get(record.timezone);
+    if (!formatter) {
+        formatter = new Intl.DateTimeFormat('ko-KR', {
+            timeZone: record.timezone, year:'numeric', month:'numeric', day:'numeric',
+            hour:'numeric', minute:'numeric', second:'numeric'
+        });
+        if (weatherReceiptFormatters.size >= 4) weatherReceiptFormatters.delete(weatherReceiptFormatters.keys().next().value);
+        weatherReceiptFormatters.set(record.timezone, formatter);
+    }
+    return '기상 모델 기준: '+record.current.time+' ('+record.timezone+')'
+        +'\n자료 수신: '+formatter.format(record.timestamp)
+        +(currentWeatherIsFresh(record,now)?'':' · 마지막 확인 자료 (최신 정보 아님)');
+}
+export function compareCurrentWeather(a, b) {
+    if (!a) return b ? -1 : 0;
+    if (!b) return 1;
+    if (a === b) return 0;
+    const order = a.modelTime - b.modelTime || a.requestedAt - b.requestedAt
+        || Number(a.source === 'detail') - Number(b.source === 'detail') || a.timestamp - b.timestamp;
+    if (order) return order;
+    const first = currentWeatherFingerprint(a), second = currentWeatherFingerprint(b);
+    return first > second ? 1 : first < second ? -1 : 0;
+}
+export function currentWeatherFingerprint(record) {
+    return record ? JSON.stringify([record.timezone,record.utc_offset_seconds,record.modelTime,record.current]) : '';
+}
+const weatherRecords = new Map();
+function rememberCurrent(key, record, raw = null, stored = raw ? record : null) {
+    weatherRecords.delete(key);
+    if (record) weatherRecords.set(key, {record, raw, stored});
+    if (weatherRecords.size > 8) weatherRecords.delete(weatherRecords.keys().next().value);
+}
+export function readCurrentWeather(lat, lon, now = Date.now(), repair = false) {
+    if (!Number.isFinite(lat) || Math.abs(lat)>90 || !Number.isFinite(lon) || Math.abs(lon)>180) return null;
+    const key = currentWeatherKey(lat, lon);
+    const previous = weatherRecords.get(key);
+    let best = previous?.record?.timestamp <= now ? previous.record : null;
+    try {
+        const raw = localStorage.getItem(key);
+        if (raw) {
+            // 저장 원문과 마지막 확인 자료를 구분합니다. 정상 storage 이벤트는
+            // 이미 검증한 스냅샷을 두 번째 파싱하지 않고, 역순 쓰기만 복구합니다.
+            const cached = raw === previous?.raw && previous.stored?.timestamp <= now ? previous.stored : null;
+            const incoming = cached ?? validateCurrentWeatherRecord(JSON.parse(raw), lat, lon, now);
+            if (incoming) {
+                const order = compareCurrentWeather(incoming, best);
+                if (order >= 0) best = incoming;
+                if (repair && order < 0 && localStorage.getItem(key) === raw) {
+                    const restored = JSON.stringify(best);
+                    localStorage.setItem(key, restored);
+                    rememberCurrent(key,best,restored);
+                } else if (!cached || best !== previous?.record) {
+                    rememberCurrent(key,best,raw,incoming);
+                }
+            } else if (previous?.raw !== null) {
+                // 미래 날짜나 손상된 원문을 검증 완료 자료처럼 재사용하지 않습니다.
+                rememberCurrent(key,best);
+            }
+        }
+    } catch { /* 실패해도 이 문서에서 확인한 마지막 정상 자료는 남깁니다. */ }
+    return best;
+}
+function weatherBus() {
+    try {
+        if (window.parent && window.parent !== window && window.frameElement?.id === 'weather-iframe'
+            && window.parent.location.origin === window.location.origin) return window.parent;
+    } catch {}
+    return window;
+}
+export function publishCurrentWeather(record) {
+    if (!record) return null;
+    const now = Date.now(), {lat,lon} = record;
+    const candidate = validateCurrentWeatherRecord(record, lat, lon, now);
+    const previous = readCurrentWeather(lat, lon, now);
+    if (!candidate || compareCurrentWeather(candidate, previous) <= 0) return previous;
+    const key = currentWeatherKey(lat,lon), raw = JSON.stringify(candidate);
+    rememberCurrent(key, candidate, raw);
+    try {
+        localStorage.setItem(key, raw);
+        // 위치별 소형 캐시만 최대 8개 보존합니다.
+        const others = Object.keys(localStorage).filter(k => k.startsWith(CURRENT_WEATHER_PREFIX) && k !== key);
+        if (others.length > 7) {
+            const entries = others.map(key => {
+                let at = 0;
+                try { at = JSON.parse(localStorage.getItem(key))?.timestamp || 0; } catch {}
+                return { key, at };
+            });
+            entries.sort((x,y) => x.at-y.at);
+            for (let i=0;i<entries.length-7;i++) localStorage.removeItem(entries[i].key);
+        }
+    } catch {}
+    // 같은 탭의 부모/iframe은 저장 실패 시에도 바로 같은 스냅샷을 전달받습니다.
+    try { weatherBus().dispatchEvent(new CustomEvent(currentWeatherEvent, {detail:candidate})); } catch {}
+    return readCurrentWeather(lat,lon) || candidate;
+}
+export function notifyCurrentWeatherFailure(lat,lon) {
+    try {weatherBus().dispatchEvent(new CustomEvent(currentWeatherEvent+'-failure',{detail:{lat,lon}}));} catch {}
+}
+export function observeCurrentWeather(getLocation, onChange, onFailure) {
+    const bus = weatherBus();
+    const onRecord = event => {
+        const {lat,lon} = getLocation();
+        const latitude=Number(lat), longitude=Number(lon);
+        const candidate = validateCurrentWeatherRecord(event.detail, latitude, longitude);
+        if (!candidate) return;
+        const best = readCurrentWeather(latitude,longitude);
+        if (compareCurrentWeather(candidate,best) > 0) {
+            rememberCurrent(currentWeatherKey(lat,lon),candidate);
+            onChange(candidate);
+        } else {
+            onChange(best);
+        }
+    };
+    const onStorage = event => {
+        const {lat,lon} = getLocation();
+        if (event.key !== currentWeatherKey(lat,lon) || !event.newValue) return;
+        const record = readCurrentWeather(Number(lat),Number(lon),Date.now(),true);
+        if (record) onChange(record);
+    };
+    const onFailed = event => {
+        const {lat,lon}=getLocation();
+        if (event.detail?.lat===Number(lat) && event.detail?.lon===Number(lon))
+            onFailure?.(readCurrentWeather(Number(lat),Number(lon)));
+    };
+    bus.addEventListener(currentWeatherEvent,onRecord);
+    if (onFailure) bus.addEventListener(currentWeatherEvent+'-failure',onFailed);
+    window.addEventListener('storage',onStorage);
+    return () => {bus.removeEventListener(currentWeatherEvent,onRecord);if (onFailure) bus.removeEventListener(currentWeatherEvent+'-failure',onFailed);window.removeEventListener('storage',onStorage)};
+}
+// 날씨 요청에만 적용하는 브라우저 내 위치별 중복 방지. 노트 저장과 무관합니다.
+// Lock 미지원 환경에서는 기존 요청 취소/캐시 재확인 경로가 동작합니다.
+export function withWeatherRequestLock(key, signal, task) {
+    if (typeof navigator !== 'undefined' && navigator.locks?.request)
+        return navigator.locks.request('mothnote-weather:'+key,signal?{signal}:{},task);
+    return task();
+}
+
+// 전체 예보가 먼저 시작되면 뒤따른 현재값 전용 요청은 캐시를 공유합니다.
+// 현재값 요청이 선행한 경우에는 전체 예보의 0ms 준비를 지연시키지 않습니다.
+export function withCurrentWeatherCoverage(key, task) {
+    if (typeof navigator !== 'undefined' && navigator.locks?.request)
+        return navigator.locks.request('mothnote-weather:current:'+key,{ifAvailable:true},()=>task());
+    return task();
+}
+
 // noteMap의 순서를 지키면서 중간 배열 없이 필요한 노트만 수집합니다.
 const collectNotes = (state, favoritesOnly = false) => {
     const notes = [];
@@ -89,9 +311,7 @@ export const CONSTANTS = {
             prevMonthBtn: 'prev-month-btn',
             nextMonthBtn: 'next-month-btn',
         },
-        WMO_MAP: {
-            0: { icon: "☀️", text: "맑음" }, 1: { icon: "🌤️", text: "대체로 맑음" }, 2: { icon: "🌥️", text: "구름 조금" }, 3: { icon: "☁️", text: "흐림" }, 45: { icon: "🌫️", text: "안개" }, 48: { icon: "🌫️", text: "짙은 안개" }, 51: { icon: "🌦️", text: "가랑비" }, 53: { icon: "🌦️", text: "가랑비" }, 55: { icon: "🌦️", text: "강한 가랑비" }, 56: { icon: "🥶💧", text: "어는 가랑비" }, 57: { icon: "🥶💧", text: "강한 어는 가랑비" }, 61: { icon: "🌧️", text: "비" }, 63: { icon: "🌧️", text: "비" }, 65: { icon: "🌧️", text: "강한 비" }, 66: { icon: "🥶🌧️", text: "어는 비" }, 67: { icon: "🥶🌧️", text: "강한 어는 비" }, 71: { icon: "❄️", text: "눈" }, 73: { icon: "❄️", text: "눈" }, 75: { icon: "❄️", text: "강한 눈" }, 77: { icon: "🌨️", text: "싸락눈" }, 80: { icon: "🌧️", text: "소나기" }, 81: { icon: "🌧️", text: "소나기" }, 82: { icon: "⛈️", text: "강한 소나기" }, 85: { icon: "🌨️", text: "소낙눈" }, 86: { icon: "🌨️", "text": "강한 소낙눈" }, 95: { icon: "⛈️", text: "뇌우" }, 96: { icon: "⛈️🧊", text: "뇌우 (우박 동반)" }, 97: { icon: "⛈️", text: "강한 뇌우" }, 99: { icon: "⛈️🧊", text: "강한 뇌우 (우박 동반)" },
-        }
+        WMO_MAP: CURRENT_WEATHER_WMO
     },
     AUTO_TITLE_LENGTH: 100,
     AUTO_TITLE_LENGTH_KOR: 50,

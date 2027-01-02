@@ -2595,7 +2595,7 @@ const exportCurrentData = async (settings) => {
             && chrome.runtime
             && typeof chrome.runtime.getManifest === 'function')
             ? chrome.runtime.getManifest().version
-            : '36.1';
+            : '36.3';
 
         // 폴더별 마지막 선택은 appState보다 localStorage 세션에서 더 자주 갱신됩니다.
         // 영구 저장본을 기준으로 백업하되, 현재 세션의 최신 선택을 덮어써서 오래된 탐색 상태가 내보내지지 않게 합니다.
